@@ -97,6 +97,7 @@ func testEngine(t *testing.T, remote map[string][]byte) (*Engine, *memoryFTP, in
 
 func TestDeployBacksUpBeforeReplacingAndRemovesStaleFiles(t *testing.T) {
 	engine, ftp, project, connection := testEngine(t, map[string][]byte{"/site/index.html": []byte("old"), "/site/obsolete.js": []byte("stale")})
+	engine.DeleteExtra = true
 	var reportedID int64
 	engine.OnStarted = func(id int64) {
 		reportedID = id
@@ -199,6 +200,9 @@ func TestRollbackRestoresBackupsAndRemovesNewArtifacts(t *testing.T) {
 	if err = engine.DB.JournalFile(id, "index.html", "backup", "verified", size, digest, ""); err != nil {
 		t.Fatal(err)
 	}
+	if err = engine.DB.MarkRemoteWrite(id); err != nil {
+		t.Fatal(err)
+	}
 	if err = engine.DB.JournalFile(id, "index.html", "upload", "verified", 8, "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +253,7 @@ func TestDeploymentBackupModesProtectExcludedFiles(t *testing.T) {
 				"/site/stale.js":              []byte("stale"),
 			})
 			e.BackupMode = tc.mode
+			e.DeleteExtra = true
 			e.Excluded = func(rel string) (bool, error) {
 				return strings.HasPrefix(rel, "media/") || strings.HasPrefix(rel, "assets/"), nil
 			}

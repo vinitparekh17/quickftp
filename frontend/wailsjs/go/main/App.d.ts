@@ -12,6 +12,8 @@ export function ClearDeploymentLogs(arg1:number):Promise<void>;
 
 export function ClearTransferHistory(arg1:number):Promise<Array<string>>;
 
+export function CloseInterruptedDeployment(arg1:number):Promise<void>;
+
 export function DeleteConnection(arg1:number):Promise<void>;
 
 export function DeleteProject(arg1:number):Promise<void>;
@@ -19,6 +21,12 @@ export function DeleteProject(arg1:number):Promise<void>;
 export function DeleteRemoteEntries(arg1:number,arg2:Array<main.RemoteDeleteItem>):Promise<void>;
 
 export function DeleteRemoteEntry(arg1:number,arg2:string,arg3:boolean):Promise<void>;
+
+export function DownloadSelection(arg1:number,arg2:Array<main.DownloadSelectionItem>):Promise<main.DownloadSelectionResult>;
+
+export function ExportData():Promise<boolean>;
+
+export function ExportProfile(arg1:string,arg2:number):Promise<boolean>;
 
 export function GetConnections():Promise<Array<main.ConnectionDTO>>;
 
@@ -39,6 +47,10 @@ export function GetProjects():Promise<Array<main.ProjectDTO>>;
 export function GetSettings():Promise<main.SettingsDTO>;
 
 export function GetTransfers():Promise<Array<transfer.Activity>>;
+
+export function ImportData():Promise<main.ImportResult>;
+
+export function ImportProfile(arg1:string):Promise<main.ImportResult>;
 
 export function ListRemoteDirectory(arg1:number,arg2:string):Promise<Array<transfer.RemoteFile>>;
 

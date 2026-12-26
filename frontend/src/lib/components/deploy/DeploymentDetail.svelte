@@ -15,14 +15,14 @@
     DEPLOYMENT_STAGES,
     resolveDeploymentStatus,
     resolveStageState,
-    isRollbackPossible,
+    rollbackQuestion,
+    skippedStages,
     formatDateTime,
     formatDuration,
     formatBytes,
     formatChecksum,
   } from '../../deploymentUtils';
   import {
-    deploymentHistory,
     deployLogs,
     deployPhase,
     deployStatus,
@@ -38,11 +38,9 @@
   } from '../../wailsjs';
 
   export let deployment: DeploymentDTO;
-  export let allDeployments: DeploymentDTO[] = [];
   export let projects: ProjectDTO[] = [];
   export let connections: ConnectionDTO[] = [];
   export let activeRollbackId: number | null = null;
-  export let failedRollbackIds: Set<number> = new Set();
 
   const dispatch = createEventDispatcher<{
     back: void;
@@ -77,14 +75,11 @@
     deployment,
     $activeDeploymentId,
     $deployStatus === 'running',
-    activeRollbackId,
-    failedRollbackIds
+    activeRollbackId
   );
 
-  $: canRestore = isRollbackPossible(
-    deployment,
-    allDeployments.length > 0 ? allDeployments : $deploymentHistory
-  );
+  $: canRestore = Boolean(deployment.canRollBack);
+  $: skipped = skippedStages(deployment);
 
   $: projName =
     deployment.projectName ||
@@ -272,7 +267,11 @@
   async function handleRollback() {
     if (
       !confirm(
-        `Roll back deployment #${deployment.id} on "${connName}"?\n\nThis will restore all modified and deleted remote files using the verified local snapshot in:\n${deployment.backupDir}`
+        rollbackQuestion({
+          ...deployment,
+          connectionHost: connHost,
+          remoteRoot,
+        })
       )
     ) {
       return;
@@ -280,18 +279,16 @@
 
     activeRollbackId = deployment.id;
     try {
-      await rollbackDeployment(deployment.id, connName);
+      await rollbackDeployment(deployment.id, connHost);
       addToast(
         'success',
         `Deployment #${deployment.id} successfully rolled back`
       );
-      dispatch('refresh');
     } catch (err: any) {
-      failedRollbackIds.add(deployment.id);
-      failedRollbackIds = new Set(failedRollbackIds);
-      addToast('error', `Rollback failed: ${err.message}`);
+      addToast('error', `Rollback failed: ${err.message}`, 12000);
     } finally {
       activeRollbackId = null;
+      dispatch('refresh');
     }
   }
 
@@ -300,7 +297,7 @@
       await cancelDeploy();
       addToast(
         'info',
-        'Cancellation requested. Active FTP operation will safely terminate.'
+        'Stopping. A file that is being replaced right now is finished first.'
       );
     } catch (err: any) {
       addToast('error', `Could not cancel deployment: ${err.message}`);
@@ -405,7 +402,7 @@
           </button>
         {/if}
 
-        <!-- Rollback button: only visible if this run is the most recent failed deployment -->
+        <!-- The backend decides whether this run can be rolled back -->
         {#if canRestore}
           <button
             class="btn btn-danger btn-sm"
@@ -462,8 +459,11 @@
           <span class="snapshot-v text-mono text-xs">{outputRelPath}</span>
         </div>
         <div class="snapshot-item">
-          <span class="snapshot-k">Remote Root</span>
-          <span class="snapshot-v text-mono text-xs">{remoteRoot}</span>
+          <span class="snapshot-k">Server</span>
+          <span class="snapshot-v text-mono text-xs"
+            >{connHost}, folder {remoteRoot}{#if deployment.id > 0 && !deployment.targetRecorded}
+              (current connection; not recorded for this run){/if}</span
+          >
         </div>
         {#if deployment.backupDir}
           <div class="snapshot-item snapshot-col-span">
@@ -487,7 +487,7 @@
     </details>
 
     <!-- Error Summary Banner (when failure or cancellation occurred) -->
-    {#if deployment.errorMessage || status.key === 'rollback_failed'}
+    {#if (deployment.errorMessage && status.key !== 'rolled_back') || ['rollback_failed', 'interrupted'].includes(status.key)}
       <div class="run-error-banner">
         <div class="error-banner-icon">
           <Icon name="error" size={18} />
@@ -495,7 +495,9 @@
         <div class="error-banner-content">
           <div class="error-title">
             {#if status.key === 'rollback_failed'}
-              Rollback Operation Failed
+              Rollback Failed
+            {:else if status.key === 'interrupted'}
+              Deployment Interrupted
             {:else if status.key === 'cancelled'}
               Deployment Cancelled
             {:else}
@@ -503,22 +505,24 @@
             {/if}
           </div>
           <div class="error-desc text-mono text-xs">
-            {deployment.errorMessage ||
-              'Unknown error occurred during execution'}
+            {status.key === 'rollback_failed' || status.key === 'interrupted'
+              ? status.desc
+              : deployment.errorMessage}
           </div>
-          {#if deployment.backupDir && status.key !== 'rolled_back'}
-            {#if canRestore}
-              <div class="error-advice text-xs mt-1">
-                Your remote files from before this run remain safely backed up
-                in the snapshot directory above. You can trigger an explicit
-                rollback to restore them.
-              </div>
-            {:else}
-              <div class="error-advice text-xs mt-1 text-muted">
-                Restore is disabled for this run because subsequent deployments
-                have already altered the remote target.
-              </div>
-            {/if}
+          {#if status.key === 'rollback_failed' && deployment.errorMessage}
+            <div class="error-advice text-xs mt-1">
+              The deployment itself had stopped with: {deployment.errorMessage}
+            </div>
+          {/if}
+          {#if canRestore}
+            <div class="error-advice text-xs mt-1">
+              You can roll back to the files from before this run. Every backup
+              file is checked before the server is changed.
+            </div>
+          {:else if deployment.rollbackBlocked}
+            <div class="error-advice text-xs mt-1 text-muted">
+              Rollback is not available: {deployment.rollbackBlocked}.
+            </div>
           {/if}
         </div>
       </div>
@@ -537,7 +541,7 @@
           </div>
           <span class="text-xs text-muted">
             {#if status.key === 'completed'}
-              All stages verified
+              All steps finished
             {:else if isActiveRun}
               Phase: <b>{$deployPhase || 'executing'}</b>
             {:else}
@@ -551,7 +555,9 @@
             {@const stageState = resolveStageState(
               stage.key,
               isActiveRun ? $deployPhase : deployment.currentPhase,
-              status.key
+              status.key,
+              false,
+              skipped
             )}
 
             {#if stageState !== 'skipped'}
@@ -776,7 +782,7 @@
                 <div class="terminal-row success">
                   <span class="line-num">5</span>
                   <span class="line-text text-success">
-                    ✓ All remote operations verified and committed to journal.
+                    ✓ Uploaded files were read back from the server and matched.
                   </span>
                 </div>
               {/if}
@@ -946,12 +952,20 @@
                         {#if f.status === 'verified'}
                           <span class="badge badge-success text-xs">
                             <Icon name="check" size={11} />
-                            <span>SHA-256 verified</span>
+                            <span
+                              >{f.stage === 'backup'
+                                ? 'Copied, SHA-256 recorded'
+                                : 'SHA-256 matched'}</span
+                            >
                           </span>
                         {:else if f.status === 'completed'}
                           <span class="badge badge-info text-xs">
                             <Icon name="check" size={11} />
-                            <span>Size verified</span>
+                            <span
+                              >{f.stage === 'delete'
+                                ? 'Deleted'
+                                : 'Uploaded'}</span
+                            >
                           </span>
                         {:else if f.status === 'failed'}
                           <span class="badge badge-danger text-xs">
@@ -985,7 +999,14 @@
                             >{f.errorDetail}</span
                           >
                         {:else if f.status === 'verified' || f.status === 'completed'}
-                          <span class="text-muted">Atomic promote complete</span
+                          <span class="text-muted"
+                            >{f.stage === 'backup'
+                              ? 'In the backup folder'
+                              : f.stage === 'delete'
+                                ? 'Removed from the server'
+                                : f.status === 'verified'
+                                  ? 'In place, read back from the server'
+                                  : 'Sent to the server'}</span
                           >
                         {:else}
                           <span class="text-muted">—</span>

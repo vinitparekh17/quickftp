@@ -103,7 +103,7 @@
 
     rollingBackId = d.id;
     try {
-      await rollbackDeployment(d.id, connName);
+      await rollbackDeployment(d.id, d.connectionHost ?? '');
       addToast('success', `Deployment #${d.id} rolled back successfully`);
       await loadHistory();
     } catch (err: any) {

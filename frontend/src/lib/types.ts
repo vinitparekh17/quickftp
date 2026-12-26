@@ -41,6 +41,17 @@ export interface DeploymentDTO {
   startedAt: string;
   finishedAt: string;
   cancelled?: boolean;
+  /** False for older runs; host and folder then show the connection as it is now. */
+  targetRecorded?: boolean;
+  backupMode?: string;
+  deleteExtra?: boolean;
+  /** False only if the run is known to have changed nothing on the server. */
+  changedServer?: boolean;
+  /** Decided by the backend. rollbackBlocked explains a refusal. */
+  canRollBack?: boolean;
+  rollbackBlocked?: string;
+  rollbackStatus?: string; // last attempt: running, completed, failed or empty
+  rollbackError?: string;
 }
 
 export type DeploymentExecutionStatus =
@@ -68,6 +79,8 @@ export interface DeploymentFileDTO {
 
 export interface DeployOptions {
   backupMode?: 'all' | 'none' | 'without_excluded';
+  /** Delete server files that are not in the build. Needs a backup. */
+  deleteExtra: boolean;
   iisOfflinePage: string;
   iisShutdownDelay: number; // milliseconds
 }

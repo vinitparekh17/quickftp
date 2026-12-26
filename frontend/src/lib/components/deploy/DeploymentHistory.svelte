@@ -5,7 +5,7 @@
   import type { DeploymentDTO, ProjectDTO, ConnectionDTO } from '../../types';
   import {
     resolveDeploymentStatus,
-    isRollbackPossible,
+    rollbackQuestion,
     formatDateTime,
     formatDuration,
   } from '../../deploymentUtils';
@@ -23,7 +23,6 @@
   export let loading = false;
   export let projectName = '';
   export let activeRollbackId: number | null = null;
-  export let failedRollbackIds: Set<number> = new Set();
 
   const dispatch = createEventDispatcher<{
     selectRun: number;
@@ -73,8 +72,7 @@
       d,
       $activeDeploymentId,
       $deployStatus === 'running',
-      activeRollbackId,
-      failedRollbackIds
+      activeRollbackId
     );
 
     if (selectedStatusFilter !== 'all') {
@@ -135,30 +133,17 @@
 
   async function handleRowRollback(d: DeploymentDTO, e: MouseEvent) {
     e.stopPropagation();
-    const connName =
-      d.connectionName ||
-      connections.find((c) => c.id === d.connectionId)?.name ||
-      `Connection #${d.connectionId}`;
-
-    if (
-      !confirm(
-        `Roll back deployment #${d.id} on "${connName}"?\n\nThis will restore remote files to the verified snapshot taken before this deployment began.`
-      )
-    ) {
-      return;
-    }
+    if (!confirm(rollbackQuestion(d))) return;
 
     activeRollbackId = d.id;
     try {
-      await rollbackDeployment(d.id, connName);
+      await rollbackDeployment(d.id, d.connectionHost ?? '');
       addToast('success', `Deployment #${d.id} successfully rolled back`);
-      dispatch('refresh');
     } catch (err: any) {
-      failedRollbackIds.add(d.id);
-      failedRollbackIds = new Set(failedRollbackIds);
-      addToast('error', `Rollback failed: ${err.message}`);
+      addToast('error', `Rollback failed: ${err.message}`, 12000);
     } finally {
       activeRollbackId = null;
+      dispatch('refresh');
     }
   }
 
@@ -190,8 +175,7 @@
         {projectName ? `${projectName} deployments` : 'Deployment History'}
       </h1>
       <p class="page-subtitle">
-        Independent execution history, verification records, and verified
-        rollback recovery.
+        Every run from this PC, with its files, logs and rollback.
       </p>
     </div>
 
@@ -202,10 +186,7 @@
           <span class="metric-num">{totalCount}</span>
           <span class="metric-lbl">Total</span>
         </div>
-        <div
-          class="metric-pill text-success"
-          title="Successfully verified deployments"
-        >
+        <div class="metric-pill text-success" title="Completed deployments">
           <span class="metric-num">{successCount}</span>
           <span class="metric-lbl">Success</span>
         </div>
@@ -375,8 +356,7 @@
                     d,
                     $activeDeploymentId,
                     $deployStatus === 'running',
-                    activeRollbackId,
-                    failedRollbackIds
+                    activeRollbackId
                   )}
                   {@const projName =
                     d.projectName ||
@@ -470,8 +450,8 @@
                           <Icon name="play" size={14} />
                         </button>
 
-                        <!-- Rollback button only shown if this is the most recent failed deployment -->
-                        {#if isRollbackPossible(d, deployments)}
+                        <!-- The backend decides whether this run can be rolled back -->
+                        {#if d.canRollBack}
                           <button
                             class="table-icon-action action-danger"
                             on:click={(e) => handleRowRollback(d, e)}

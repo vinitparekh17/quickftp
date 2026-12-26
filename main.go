@@ -22,8 +22,16 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  app.startup,
-		OnShutdown: app.shutdown,
+		OnStartup:     app.startup,
+		OnShutdown:    app.shutdown,
+		OnBeforeClose: app.beforeClose,
+		// The frontend reads err.message; Wails would otherwise reject with a bare string.
+		ErrorFormatter: func(err error) any { return map[string]string{"message": err.Error()} },
+		// Two instances would treat each other's running deployment as interrupted.
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "quickftp-5b0c6f0e-3d0b-4c0e-9a55-2f1f3c1f7a61",
+			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.showWindow() },
+		},
 		Bind: []interface{}{
 			app,
 		},

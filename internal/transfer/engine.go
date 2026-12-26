@@ -54,10 +54,13 @@ type Engine struct {
 	Client                 Client
 	RemoteRoot, BackupRoot string
 	BackupMode             BackupMode
-	Excluded               func(relative string) (bool, error)
-	OnPhase                func(string)
-	OnStarted              func(int64)
-	OnLog                  func(string, string)
+	// DeleteExtra removes server files that are neither in the build nor excluded.
+	// It is off unless the user asks for it, and never applies without a backup.
+	DeleteExtra bool
+	Excluded    func(relative string) (bool, error)
+	OnPhase     func(string)
+	OnStarted   func(int64)
+	OnLog       func(string, string)
 	// A non-empty page opts into the ASP.NET Core on IIS offline-file lifecycle.
 	IISOfflinePage   string
 	IISShutdownDelay time.Duration
@@ -80,6 +83,11 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		return 0, fmt.Errorf("unknown backup mode %q", e.BackupMode)
 	}
 	skipBackup := e.BackupMode == WithoutBackup
+	backupMode := e.BackupMode
+	if backupMode == "" {
+		backupMode = BackupEverything
+	}
+	deleteExtra := e.DeleteExtra && !skipBackup
 	id := e.StartedDeploymentID
 	if id == 0 {
 		var err error
@@ -108,7 +116,10 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 			return id, fmt.Errorf("create deployment backup directory: %w", err)
 		}
 	}
-	if err = e.DB.SetDeploymentBackupDir(id, backupDir); err != nil {
+	if err = e.DB.SetDeploymentOptions(id, string(backupMode), deleteExtra); err == nil {
+		err = e.DB.SetDeploymentBackupDir(id, backupDir)
+	}
+	if err != nil {
 		_ = e.DB.FinishDeployment(id, "failed", err.Error())
 		return id, err
 	}
@@ -200,7 +211,7 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 	}
 	backed := make(map[string]bool, backupTotal)
 	if skipBackup {
-		e.log("stdout", "Backup skipped by request. Stale remote files will be kept.")
+		e.log("stdout", "Backup skipped by request. Rollback will not be available.")
 	} else {
 		e.setPhase(id, "backup")
 	}
@@ -261,6 +272,9 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		if existing["app_offline.htm"] {
 			return fail("backup", errors.New("remote app_offline.htm already exists; refusing to replace an existing offline marker"))
 		}
+		if err := e.DB.MarkRemoteWrite(id); err != nil {
+			return fail("iis_offline", err)
+		}
 		markerArmed = true // Also clean up when STOR succeeds but its final reply is lost.
 		markerHash := sha256.Sum256([]byte(e.IISOfflinePage))
 		markerDigest := hex.EncodeToString(markerHash[:])
@@ -292,8 +306,11 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		}
 	}
 
-	// Upload each artifact to a unique staging name, then atomically rename it.
+	// Upload each artifact to a unique staging name, verify it, then put it in place.
 	e.setPhase(id, "upload")
+	if err := e.DB.MarkRemoteWrite(id); err != nil {
+		return fail("upload", err)
+	}
 	uploadBytes := int64(0)
 	for i, f := range files {
 		if err := ctx.Err(); err != nil {
@@ -313,42 +330,24 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 			return fail("upload", err)
 		}
 
-		if err := ctx.Err(); err != nil {
+		// The previous version is backed up and the staged version verified. Remove
+		// the old target first where there is a backup, because FTP servers do not
+		// consistently support renaming over an existing file.
+		if err := e.putInPlace(ctx, tmp, target, f.digest, backed[f.relative]); err != nil {
 			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
+			if skipBackup && existing[f.relative] && ctx.Err() == nil {
+				err = fmt.Errorf("could not replace %s without a backup: %w; the server must allow rename over an existing file. Retry with a backup enabled", f.relative, err)
+			}
 			return fail("upload", err)
 		}
-		if backed[f.relative] {
-			// The previous version is safely backed up and the staged version verified.
-			// Remove the old target before promotion because RNTO replacement is not
-			// consistently supported by FTP servers.
-			if err = e.deleteAndConfirmGone(ctx, target); err != nil {
-				e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-				return fail("upload", fmt.Errorf("replace %s outcome unresolved: %w", f.relative, err))
+		e.setPhase(id, "verify_upload")
+		ok, verifyErr := e.remoteMatches(ctx, target, f.digest)
+		if verifyErr != nil || !ok {
+			if verifyErr == nil {
+				verifyErr = errors.New("remote checksum mismatch")
 			}
-			if err := ctx.Err(); err != nil {
-				e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-				return fail("upload", err)
-			}
-		}
-		if err = e.Client.Rename(ctx, tmp, target); err != nil { // Reconcile rename outcome before recording failure.
-			ok, checkErr := e.remoteMatches(ctx, target, f.digest)
-			if checkErr != nil || !ok {
-				e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-				if skipBackup && existing[f.relative] {
-					return fail("upload", fmt.Errorf("could not replace %s without a backup: %w; the server must allow rename over an existing file. Retry with a backup enabled", f.relative, err))
-				}
-				return fail("upload", fmt.Errorf("promote %s outcome unresolved: %w", f.relative, err))
-			}
-		} else {
-			e.setPhase(id, "verify_upload")
-			ok, verifyErr := e.remoteMatches(ctx, target, f.digest)
-			if verifyErr != nil || !ok {
-				if verifyErr == nil {
-					verifyErr = errors.New("remote checksum mismatch")
-				}
-				e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", verifyErr.Error())
-				return fail("verify", fmt.Errorf("verify %s: %w", f.relative, verifyErr))
-			}
+			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", verifyErr.Error())
+			return fail("verify_upload", fmt.Errorf("verify %s: %w", f.relative, verifyErr))
 		}
 
 		if err = e.DB.JournalFile(id, f.relative, "upload", "verified", f.size, f.digest, ""); err != nil {
@@ -360,16 +359,21 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		e.fileTransfer(id, target, f.LocalPath, f.size, f.size, "Completed", "")
 	}
 
-	// Only prune files that were in scope and have a verified backup.
-	if !skipBackup {
+	// Only delete files the user agreed to, that are in scope and have a verified backup.
+	if deleteExtra {
 		e.setPhase(id, "delete")
 	}
+	kept := 0
 	for _, rf := range remoteFiles {
 		if err := ctx.Err(); err != nil {
 			return fail("delete", err)
 		}
 		rel := rf.relative
-		if skipBackup || rf.excluded || seen[rel] {
+		if rf.excluded || seen[rel] {
+			continue
+		}
+		if !deleteExtra {
+			kept++
 			continue
 		}
 		if !backed[rel] {
@@ -383,6 +387,9 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		if err = e.DB.JournalFile(id, rel, "delete", "completed", rf.Size, "", ""); err != nil {
 			return fail("delete", err)
 		}
+	}
+	if kept > 0 {
+		e.log("stdout", fmt.Sprintf("Kept %d server file(s) that are not in this build", kept))
 	}
 	e.setPhase(id, "complete")
 	if err = e.DB.FinishDeployment(id, "completed", ""); err != nil {
@@ -401,6 +408,33 @@ func (e *Engine) withGate(ctx context.Context, fn func() error) error {
 	}
 	defer release()
 	return fn()
+}
+
+// swapTimeout bounds putInPlace once it can no longer be cancelled.
+const swapTimeout = 2 * time.Minute
+
+// putInPlace renames a verified staged file to its live name. With removeOld it
+// deletes the live file first, which leaves a moment without one. Cancelling in
+// that moment would leave the file missing, so cancellation is honoured before
+// the first step and then ignored until the rename is settled.
+func (e *Engine) putInPlace(ctx context.Context, staged, target, digest string, removeOld bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), swapTimeout)
+	defer cancel()
+	if removeOld {
+		if err := e.deleteAndConfirmGone(ctx, target); err != nil {
+			return fmt.Errorf("remove the old version of %s, outcome unresolved: %w", target, err)
+		}
+	}
+	if err := e.Client.Rename(ctx, staged, target); err != nil {
+		// The server may have renamed the file although its reply was lost.
+		if ok, checkErr := e.remoteMatches(ctx, target, digest); checkErr != nil || !ok {
+			return fmt.Errorf("rename %s into place, outcome unresolved: %w", target, err)
+		}
+	}
+	return nil
 }
 
 // deleteAndConfirmGone deletes a remote file and reconciles uncertain errors.
@@ -471,8 +505,36 @@ func (e *Engine) log(stream, line string) {
 	}
 }
 
+// CheckRollback returns why a deployment cannot be rolled back, or nil.
+func CheckRollback(db *storage.DB, d *storage.Deployment) error {
+	switch d.Status {
+	case "failed", "running":
+	case "rolled_back":
+		return errors.New("this run was already rolled back")
+	default:
+		return errors.New("only failed, cancelled or interrupted runs can be rolled back")
+	}
+	if !d.FirstRemoteWriteAt.Valid {
+		return errors.New("this run changed nothing on the server, so there is nothing to undo")
+	}
+	if d.BackupDir == "" {
+		return errors.New("this run has no backup")
+	}
+	blocking, err := db.BlockingRun(d)
+	if err != nil {
+		return fmt.Errorf("check later deployments: %w", err)
+	}
+	if blocking != 0 {
+		return fmt.Errorf("run #%d changed the same server folder later, and undoing this run would overwrite it", blocking)
+	}
+	return nil
+}
+
+type verifiedBackup struct{ relative, local, digest string }
+
 // Rollback restores the last verified remote snapshot for a failed or interrupted deployment.
 // It intentionally requires an explicit deployment ID so recovery never guesses which run to undo.
+// The client must be connected to the target recorded for the run.
 func (e *Engine) Rollback(ctx context.Context, deploymentID int64) error {
 	if e.DB == nil || e.Client == nil {
 		return errors.New("deployment engine requires database and transfer client")
@@ -481,99 +543,40 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID int64) error {
 	if err != nil {
 		return err
 	}
-	if d.Status != "failed" && d.Status != "running" {
-		return fmt.Errorf("deployment %d is %s and cannot be rolled back", deploymentID, d.Status)
+	if err := CheckRollback(e.DB, d); err != nil {
+		return fmt.Errorf("deployment %d cannot be rolled back: %w", deploymentID, err)
 	}
-
-	if d.BackupDir == "" {
-		return fmt.Errorf("deployment %d has no backup; rollback is unavailable", deploymentID)
-	}
-
-	// Safety check: rollback is only allowed for the most recent deployment on this connection.
-	// Rolling back an older deployment would overwrite subsequent deployments on the remote target.
-	var newerCount int
-	if err := e.DB.Conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM deployments WHERE connection_id = ? AND id > ?`, d.ConnectionID, deploymentID).Scan(&newerCount); err != nil {
-		return fmt.Errorf("check newer deployments: %w", err)
-	}
-	if newerCount > 0 {
-		return fmt.Errorf("deployment %d cannot be rolled back because %d newer deployment(s) exist on this target", deploymentID, newerCount)
-	}
-
-	backups, err := e.DB.GetDeploymentFiles(deploymentID, "backup")
+	attempt, err := e.DB.StartRollback(deploymentID)
 	if err != nil {
 		return err
 	}
+	cause := e.restore(ctx, d)
+	if err := e.DB.FinishRollback(attempt, cause); err != nil && cause == nil {
+		return fmt.Errorf("the server was restored, but the result could not be saved: %w", err)
+	}
+	return cause
+}
+
+func (e *Engine) restore(ctx context.Context, d *storage.Deployment) error {
+	// Read every backup before the first change, so a damaged one cannot stop the
+	// rollback half way.
+	backups, err := e.verifyBackups(ctx, d)
+	if err != nil {
+		return fmt.Errorf("nothing was changed on the server: %w", err)
+	}
 	backed := make(map[string]bool, len(backups))
 	for _, f := range backups {
+		backed[f.relative] = true
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if f.Status != "verified" {
-			continue
-		}
-		rel, err := safeRelative(f.RelativePath)
-		if err != nil {
+		if err := e.restoreFile(ctx, d.ID, f); err != nil {
 			return err
-		}
-		backed[rel] = true
-		local, err := localJoin(d.BackupDir, rel)
-		if err != nil {
-			return err
-		}
-		info, err := os.Lstat(local)
-		if err != nil {
-			return fmt.Errorf("stat backup %s: %w", rel, err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("backup %s is not a regular file", rel)
-		}
-		digest, size, err := hashFile(local)
-		if err != nil {
-			return fmt.Errorf("read backup %s: %w", rel, err)
-		}
-		if f.SHA256Local.Valid && digest != f.SHA256Local.String {
-			return fmt.Errorf("backup %s checksum changed", rel)
-		}
-		if f.SizeBytes != size {
-			return fmt.Errorf("backup %s size changed", rel)
-		}
-		target := remoteJoin(e.RemoteRoot, rel)
-		tmp := target + fmt.Sprintf(".quickftp-rollback-%d.tmp", deploymentID)
-		src, err := os.Open(local)
-		if err != nil {
-			return err
-		}
-		err = e.withGate(ctx, func() error {
-			return e.Client.Upload(ctx, tmp, src)
-		})
-		_ = src.Close()
-		if err != nil {
-			ok, verifyErr := e.remoteMatches(ctx, tmp, digest)
-			if verifyErr != nil || !ok {
-				return fmt.Errorf("restore upload %s unresolved: %w", rel, err)
-			}
-		} else {
-			ok, verifyErr := e.remoteMatches(ctx, tmp, digest)
-			if verifyErr != nil || !ok {
-				if verifyErr == nil {
-					verifyErr = errors.New("restored staging checksum mismatch")
-				}
-				return fmt.Errorf("verify restore %s: %w", rel, verifyErr)
-			}
-		}
-		if err = e.deleteAndConfirmGone(ctx, target); err != nil {
-			return fmt.Errorf("remove changed file %s: %w", rel, err)
-		}
-		if err = e.Client.Rename(ctx, tmp, target); err != nil {
-			ok, verifyErr := e.remoteMatches(ctx, target, digest)
-			if verifyErr != nil || !ok {
-				return fmt.Errorf("restore promotion %s unresolved: %w", rel, err)
-			}
 		}
 	}
 
 	// Remove artifacts introduced by this run, plus known staging files left by a crash.
-	uploads, err := e.DB.GetDeploymentFiles(deploymentID, "upload")
+	uploads, err := e.DB.GetDeploymentFiles(d.ID, "upload")
 	if err != nil {
 		return err
 	}
@@ -596,10 +599,79 @@ func (e *Engine) Rollback(ctx context.Context, deploymentID int64) error {
 				return fmt.Errorf("remove new artifact %s: %w", rel, err)
 			}
 		}
-		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-%d.tmp", deploymentID))
-		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-rollback-%d.tmp", deploymentID))
+		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-%d.tmp", d.ID))
+		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-rollback-%d.tmp", d.ID))
 	}
-	return e.DB.FinishDeployment(deploymentID, "rolled_back", "")
+	return nil
+}
+
+func (e *Engine) verifyBackups(ctx context.Context, d *storage.Deployment) ([]verifiedBackup, error) {
+	records, err := e.DB.GetDeploymentFiles(d.ID, "backup")
+	if err != nil {
+		return nil, err
+	}
+	var out []verifiedBackup
+	for _, f := range records {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if f.Status != "verified" {
+			continue
+		}
+		rel, err := safeRelative(f.RelativePath)
+		if err != nil {
+			return nil, err
+		}
+		local, err := localJoin(d.BackupDir, rel)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Lstat(local)
+		if err != nil {
+			return nil, fmt.Errorf("stat backup %s: %w", rel, err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("backup %s is not a regular file", rel)
+		}
+		digest, size, err := hashFile(local)
+		if err != nil {
+			return nil, fmt.Errorf("read backup %s: %w", rel, err)
+		}
+		if f.SHA256Local.Valid && digest != f.SHA256Local.String {
+			return nil, fmt.Errorf("backup %s checksum changed", rel)
+		}
+		if f.SizeBytes != size {
+			return nil, fmt.Errorf("backup %s size changed", rel)
+		}
+		out = append(out, verifiedBackup{relative: rel, local: local, digest: digest})
+	}
+	return out, nil
+}
+
+func (e *Engine) restoreFile(ctx context.Context, deploymentID int64, f verifiedBackup) error {
+	target := remoteJoin(e.RemoteRoot, f.relative)
+	tmp := target + fmt.Sprintf(".quickftp-rollback-%d.tmp", deploymentID)
+	src, err := os.Open(f.local)
+	if err != nil {
+		return err
+	}
+	uploadErr := e.withGate(ctx, func() error {
+		return e.Client.Upload(ctx, tmp, src)
+	})
+	_ = src.Close()
+	if ok, verifyErr := e.remoteMatches(ctx, tmp, f.digest); verifyErr != nil || !ok {
+		if uploadErr != nil {
+			return fmt.Errorf("restore upload %s unresolved: %w", f.relative, uploadErr)
+		}
+		if verifyErr == nil {
+			verifyErr = errors.New("restored staging checksum mismatch")
+		}
+		return fmt.Errorf("verify restore %s: %w", f.relative, verifyErr)
+	}
+	if err := e.putInPlace(ctx, tmp, target, f.digest, true); err != nil {
+		return fmt.Errorf("restore %s: %w", f.relative, err)
+	}
+	return nil
 }
 
 type prepared struct {

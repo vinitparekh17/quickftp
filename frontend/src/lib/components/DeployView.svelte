@@ -37,7 +37,6 @@
 
   let loading = true;
   let activeRollbackId: number | null = null;
-  let failedRollbackIds: Set<number> = new Set();
 
   $: selectedDeployment = selectDeployment(
     selectedRunId,
@@ -192,11 +191,9 @@
     {#key `${selectedRunId}:${selectedDeployment.id}`}
       <DeploymentDetail
         deployment={selectedDeployment}
-        allDeployments={$deploymentHistory}
         projects={$projects}
         connections={$connections}
         bind:activeRollbackId
-        bind:failedRollbackIds
         on:back={handleBackToHistory}
         on:newDeployment={handleOpenNewModal}
         on:refresh={loadHistory}
@@ -224,7 +221,6 @@
       connections={$connections}
       {loading}
       bind:activeRollbackId
-      bind:failedRollbackIds
       on:selectRun={handleSelectRun}
       on:newDeployment={handleOpenNewModal}
       on:refresh={loadHistory}
