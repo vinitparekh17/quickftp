@@ -8,7 +8,7 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
 
 ## What is implemented
 
-- `internal/storage`: SQLite open/migration setup, AppData paths, connection and project persistence, deployment journal records, pending-deployment queries, list/delete CRUD operations.
+- `internal/storage`: SQLite open, versioned migrations (`migrations.go`, tracked by `user_version`), AppData paths, connection and project persistence, deployment journal records, pending-deployment queries, list/delete CRUD operations.
 - `internal/creds`: credential-store interface with Windows Credential Manager and non-Windows in-memory implementations.
 - `internal/projecthandler`: Angular and .NET build runners, output discovery, artifact include/exclude glob rules, and streamed stdout/stderr callbacks.
 - `internal/transfer`: FTP and explicit FTPS client, recursive listing, binary file operations, journaled deployment, local per-deployment backups, checksum verification, uncertain-operation reconciliation, stale-file deletion, and explicit rollback.
@@ -22,16 +22,16 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
   - History & journal viewer (audit log of deployments and per-file transfer records).
 - `cmd/ftp-spike`: opt-in live protocol probe for login, listing, upload, download, rename, and delete. It requires `QUICKFTP_FTP_HOST`, `QUICKFTP_FTP_USERNAME`, and `QUICKFTP_FTP_PASSWORD`; optional variables are `QUICKFTP_FTP_PORT`, `QUICKFTP_FTP_PROTOCOL` (`ftp` or `ftps_explicit`), `QUICKFTP_FTP_TLS_VERIFY`, and `QUICKFTP_FTP_REMOTE_ROOT`.
 
-Deployment order is deliberate: snapshot and verify the current remote files, upload to temporary names, verify their SHA-256, replace targets, then remove stale files. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
+Deployment order is deliberate: snapshot and verify the current remote files, upload to temporary names, verify their SHA-256, replace targets, then remove files that are not in the build only if `Options.DeleteExtra` is set. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
 
 ## Roadmap & Execution Status
 
-The application architecture spans four core milestones. The desktop shell and complete UI (Phases 3 & 4) are implemented and functional. Hardening of live FTP protocols, cancellation, and versioned schema migrations (Phases 1 & 2) remain active focus areas for backend maturation.
+The application architecture spans four core milestones. The desktop shell and complete UI (Phases 3 & 4) are implemented and functional. Versioned migrations and crash recovery (Phase 2) are done; hardening against live FTP servers (Phase 1) remains the active focus.
 
 | Phase | Milestone | Status | Primary Goal |
 |-------|-----------|--------|--------------|
-| **Phase 1** | Live Protocol & Cancellation Hardening | *Pending* | Prove real FTP/FTPS behavior, enforce mid-transfer cancellation, and verify IIS lock release. |
-| **Phase 2** | Storage & Recovery Maturation | *Pending* | Replace static `CREATE TABLE` setup with versioned SQLite migrations and finalize the crash-recovery contract. |
+| **Phase 1** | Live Protocol & Cancellation Hardening | *In progress* | Prove real FTP/FTPS behavior, enforce mid-transfer cancellation, and verify IIS lock release. |
+| **Phase 2** | Storage & Recovery Maturation | **Done** | Versioned SQLite migrations and the crash-recovery contract. |
 | **Phase 3** | Wails Shell & Event Bridge | **Done** | Initialized Wails v2 runtime, exposed Go backend bindings, and streamed build/transfer progress events. |
 | **Phase 4** | Desktop Frontend Implementation | **Done** | Built TypeScript screens for Connections, Projects, Deployment execution, Startup Recovery, and History. |
 
@@ -42,11 +42,11 @@ The application architecture spans four core milestones. The desktop shell and c
 - Test `IISOfflinePage` against the intended IIS hosting mode and confirm whether a configured ASP.NET Core deployment needs it.
 - Validate `cmd/ftp-spike` against real servers and document any server-specific quirks discovered.
 
-### Phase 2 — Storage & Recovery Maturation *(Pending)*
+### Phase 2 — Storage & Recovery Maturation *(Completed)*
 
-- Replace the static `CREATE TABLE IF NOT EXISTS` schema setup with a versioned SQLite migration framework applied at database open.
-- Wire startup recovery UX around `DB.PendingDeployments()` and `Service.Rollback()`. Define the contract: rollback is explicit — there is no automatic resume or rollback policy — but the application must surface incomplete deployments on launch.
-- Ensure migration ordering is safe for schema changes that existing data must survive.
+- `storage.migrations` holds ordered steps; each commits together with its `user_version`. A database from a newer version is refused.
+- Recovery contract: rollback is explicit, with no automatic resume or rollback. Interrupted runs are shown on launch and can be rolled back, or closed without touching the server. Every rollback attempt is stored in `rollbacks`; the original failure reason is kept.
+- Still open: undoing a *completed* run, and rollback progress in the UI.
 
 ### Phase 3 — Wails Shell & Event Bridge *(Completed)*
 
@@ -67,6 +67,11 @@ The application architecture spans four core milestones. The desktop shell and c
 
 - Keep project-specific build/artifact logic in `internal/projecthandler`; keep remote operations and deployment ordering in `internal/transfer`.
 - Do not retry a failed upload, rename, or delete blindly. Inspect remote state first because the server may have completed an operation before its reply was lost.
+- Never edit a released entry in `storage.migrations`; append a new step.
+- A run's server is the target saved in its `deployments` row, not the connection profile, which can be edited. `MarkRemoteWrite` must succeed before a run's first change to the server.
+- Rollback rules live in `transfer.CheckRollback` and `deploy.Service.PlanRollback`. The frontend shows `canRollBack` and `rollbackBlocked`; it must not decide by itself.
+- Once a live file is deleted for replacement, the rename must finish; see `Engine.putInPlace`. Do not make that step cancellable.
+- UI text may only claim what was checked. Do not call replacement atomic.
 - Do not delete or replace a remote file until its backup is present and verified. Keep each deployment's backup path isolated.
 - Never log passwords or credential blobs. The FTP spike performs real writes and deletes a uniquely named probe; a failed run may leave a probe file on the server.
 - `cmd/spike` is an older storage/credential smoke program. It writes a sample connection and credential, so do not run it casually against a user's normal profile.
