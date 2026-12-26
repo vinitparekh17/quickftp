@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -226,6 +227,9 @@ func buildCommand(ctx context.Context, dir, command string) (*exec.Cmd, error) {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
 	}
 	cmd.Dir = dir
+	stopWithChildren(cmd)
+	// Stop waiting for output if a child survives and keeps the pipes open.
+	cmd.WaitDelay = 5 * time.Second
 	return cmd, nil
 }
 func streamLogs(cmd *exec.Cmd, log LogFunc) {
