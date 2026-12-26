@@ -10,10 +10,10 @@ QuickFTP is a desktop deployment application designed for safely publishing Angu
   1. **Planning**: Discovers build outputs and precomputes local SHA-256 digests.
   2. **Backup**: Downloads and verifies an isolated remote backup snapshot before touching any live files.
   3. **IIS Lock Handling (Opt-in)**: Activates `app_offline.htm` and waits for ASP.NET Core app pools to release DLL locks.
-  4. **Staged Upload & Promotion**: Uploads files to temporary names (`.quickftp-<id>.tmp`), checks remote checksums, and atomically replaces targets.
-  5. **Stale Cleanup**: Removes deleted files only after new files are confirmed live and backups exist.
+  4. **Staged Upload & Promotion**: Uploads files to temporary names (`.quickftp-<id>.tmp`), checks remote checksums, then replaces each target. With a backup, the old file is deleted just before the new one is renamed, so it is missing for a moment; a running deployment also leaves a mix of old and new files until it finishes.
+  5. **Optional Cleanup**: Server files that are not in the build are kept. If you tick **Delete server files that are not in this build**, they are deleted after the new files are confirmed live and backups exist.
 - **Explicit 1-Click Rollback**: Restore the last verified remote snapshot immediately if a deployment fails or is interrupted.
-- **Startup Crash Recovery**: Detects interrupted deployments on launch and prompts for safe rollback.
+- **Startup Crash Recovery**: Detects interrupted deployments on launch and offers rollback, or closes the warning if nothing was changed.
 - **Secure Secret Storage**: Uses Windows Credential Manager (`wincred`) on Windows to store FTP passwords securely outside SQLite.
 - **Live Deployment Cockpit**: Real-time progress bar, multi-phase tracker, and scrollable build stdout/stderr terminal.
 - **Project Profiles**: Supports Angular (`npm run build`, output globbing) and .NET (`dotnet publish`, output globbing).
@@ -44,7 +44,7 @@ QuickFTP is engineered with a defense-in-depth approach to secret handling, netw
 ### 4. Cryptographic Integrity Verification (SHA-256)
 - **Pre-Upload Fingerprinting**: Local artifacts are hashed with SHA-256 before any network operations take place.
 - **Pre-Promotion Staging Verification**: Remote files are uploaded to uniquely tagged staging names (`.quickftp-<id>.tmp`) and verified by comparing downloaded bytes and hashes against the local SHA-256 digest before promoting to production.
-- **Backup Verification**: Remote files are verified after download by matching size and hash against the remote listing before any replacement or deletion is executed.
+- **Backup Verification**: Each downloaded backup is compared with the size in the server listing, when the server reports one, and its SHA-256 is recorded before any replacement or deletion. FTP listings carry no hashes. A rollback checks every backup file against that SHA-256 before it changes the server.
 
 ---
 
@@ -143,11 +143,11 @@ paths are kept on the server during deployment.
 Choose a backup mode when starting a deployment:
 
 - **Backup everything** (default) copies all remote files, including excluded paths.
-- **Without backup** creates no local snapshot, keeps stale files, and disables
+- **Without backup** creates no local snapshot, keeps other server files, and disables
   rollback. Replacing an existing file requires the FTP server to support
   renaming over that file.
 - **Backup without excluded files** skips paths matched by the project’s exclude
-  patterns. Other backups and stale cleanup work as usual.
+  patterns. Other files are backed up as usual.
 
 Use **Projects → project → Deployments → run** for saved build/transfer logs and that run’s file journal. Deployment records are created before building, so build failures also retain a run ID and diagnostics. Historical text logs are paginated and can be cleared per run or all at once; clearing text logs does not remove deployment records, rollback journals, or backups.
 
@@ -163,7 +163,10 @@ Directory uploads validate files first, persist queue admission once, emit one q
 3. *(Optional)* Check **Enable IIS app_offline.htm handling** if deploying an ASP.NET Core application to IIS to release file locks.
 4. Click **Start Safe Deployment**.
 5. Watch live progress in the **Execution Pipeline** and the streaming **Output Console**.
-6. Eligible failed deployments offer **Rollback** when a verified snapshot is available. Build-only failures have no remote changes to restore.
+6. Failed, cancelled and interrupted deployments offer **Rollback** when a verified snapshot is available. If not, the run says why. Rollback is refused when:
+   - the run changed nothing on the server, for example because the build failed;
+   - the connection now points to another host, port, folder or user than the run used;
+   - a later run changed the same server folder and was not rolled back itself.
 
 Transient staging upload failures (including FTP 426) are checked against the remote SHA-256 before recovery. A complete staging file is accepted; a confirmed missing or mismatched staging file permits up to three upload attempts. If remote verification cannot establish the outcome, deployment stops and reports both errors. Live targets are promoted only after staging verification.
 
