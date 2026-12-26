@@ -295,16 +295,16 @@
         </div>
         <div class="selection-note">
           <strong>Deployment order</strong><span
-            >QuickFTP snapshots and verifies remote files, stages and verifies
-            uploads, then removes stale remote files.</span
+            >QuickFTP copies the remote files, uploads the build under temporary
+            names, checks it, then puts it in place. Other files on the server
+            are kept unless you choose to delete them.</span
           >
         </div>
       {:else}
         <div class="selection-note safety-note">
           <strong>Backup safety</strong><span
-            >Every remote file is downloaded and verified before QuickFTP may
-            delete or replace it. Backups are stored in the application backup
-            directory.</span
+            >Unless you deploy without a backup, every file is copied to the
+            backup folder on this PC before QuickFTP replaces or deletes it.</span
           >
         </div>
       {/if}

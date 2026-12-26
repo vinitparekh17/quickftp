@@ -23,6 +23,7 @@
     (connections.length > 0 ? connections[0].name : '');
 
   let backupMode: NonNullable<DeployOptions['backupMode']> = 'all';
+  let deleteExtra = false;
   let enableIISOffline = false;
   let iisShutdownDelay = 1500;
   let iisOfflineHtml =
@@ -79,6 +80,7 @@
     try {
       await startDeploy(selectedProject, selectedConnection, {
         backupMode,
+        deleteExtra: deleteExtra && backupMode !== 'none',
         iisOfflinePage:
           activeProject?.projectType === 'dotnet' && enableIISOffline
             ? iisOfflineHtml
@@ -217,10 +219,12 @@
               <span class="config-v">
                 {activeConnection.protocol === 'ftps_explicit'
                   ? 'FTPS Explicit (TLS 1.2+)'
-                  : 'Standard FTP'}
-                {#if activeConnection.tlsVerify}
-                  <span class="text-success text-xs font-semibold ml-1"
-                    >✓ Verified</span
+                  : 'FTP, not encrypted'}
+                {#if activeConnection.protocol === 'ftps_explicit'}
+                  <span class="text-xs ml-1"
+                    >{activeConnection.tlsVerify
+                      ? 'Server certificate is checked'
+                      : 'Server certificate is not checked'}</span
                   >
                 {/if}
               </span>
@@ -246,8 +250,8 @@
           </select>
           <p class="form-hint">
             {#if backupMode === 'none'}
-              Keeps stale files. Rollback is unavailable, and replacing files
-              requires server support for renaming over existing files.
+              Rollback is not possible, and replacing files requires server
+              support for renaming over existing files.
             {:else if backupMode === 'without_excluded'}
               Files matching the project’s exclude patterns are left in place
               and skipped during backup.
@@ -257,6 +261,29 @@
             {/if}
           </p>
         </div>
+        <label class="form-check mt-2">
+          <input
+            type="checkbox"
+            bind:checked={deleteExtra}
+            disabled={isSubmitting || backupMode === 'none'}
+          />
+          <span class="text-sm"
+            >Delete server files that are not in this build</span
+          >
+        </label>
+        <p class="form-hint">
+          {#if backupMode === 'none'}
+            Not available without a backup. Other files on the server are kept.
+          {:else if deleteExtra}
+            <strong style="color: var(--color-danger)"
+              >Everything in {activeConnection?.remoteRoot || '/'} that is not in
+              the build is deleted, including uploads and settings files such as web.config,
+              unless the project excludes it.</strong
+            >
+          {:else}
+            Other files on the server are kept, such as uploads and web.config.
+          {/if}
+        </p>
       </div>
 
       <!-- Section 3: IIS Maintenance Mode Option (Optional) -->
@@ -341,16 +368,16 @@
             <li>
               <span class="step-bullet">3</span>
               <span
-                ><strong>Digest Verification:</strong> SHA-256 digests are verified
-                remotely before atomic promotion.</span
+                ><strong>Check and replace:</strong> Each upload is read back and
+                its SHA-256 compared. Then the old file is deleted and the new one
+                renamed, so a file is missing for a moment while it is replaced.</span
               >
             </li>
             <li>
               <span class="step-bullet">4</span>
               <span
-                ><strong>Controlled Pruning:</strong> Stale remote files not in the
-                new build are removed only after their verified local backup is safely
-                stored.</span
+                ><strong>Other files:</strong> Server files that are not in the build
+                are kept, unless you tick the box above.</span
               >
             </li>
           </ul>

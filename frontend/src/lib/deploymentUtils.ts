@@ -32,7 +32,7 @@ export const DEPLOYMENT_STAGES: PipelineStage[] = [
   {
     key: 'verify_backup',
     label: 'Verify Backup Integrity',
-    description: 'Confirm file sizes and SHA-256 checksums of local backup',
+    description: 'Compare file sizes with the server listing and record SHA-256 checksums',
   },
   {
     key: 'iis_offline',
@@ -47,18 +47,18 @@ export const DEPLOYMENT_STAGES: PipelineStage[] = [
   {
     key: 'verify_upload',
     label: 'Verify & Promote',
-    description: 'Verify remote SHA-256 digests against local hashes and atomically rename',
+    description: 'Put each file in place, then read it back and compare its SHA-256',
   },
   {
     key: 'delete',
-    label: 'Prune Stale Files',
-    description: 'Remove remote files not present in the new release (verified backup required)',
+    label: 'Delete Extra Files',
+    description: 'Delete server files that are not in this build. Only runs when requested',
     isDestructive: true,
   },
   {
     key: 'complete',
     label: 'Finalize Deployment',
-    description: 'Verify final remote state and commit durable journal record',
+    description: 'Save the result of the run',
   },
 ];
 
@@ -78,8 +78,7 @@ export function resolveDeploymentStatus(
   d: DeploymentDTO,
   activeDeploymentId: number | null,
   isGlobalDeployRunning: boolean,
-  activeRollbackId: number | null = null,
-  failedRollbackIds: Set<number> = new Set()
+  activeRollbackId: number | null = null
 ): StatusMeta {
   // 1. Actively rolling back right now
   if (activeRollbackId === d.id) {
@@ -94,14 +93,14 @@ export function resolveDeploymentStatus(
   }
 
   // 2. Rollback was attempted but failed
-  if (failedRollbackIds.has(d.id)) {
+  if (d.rollbackStatus === 'failed' && d.status !== 'rolled_back') {
     return {
       key: 'rollback_failed',
       label: 'Rollback failed',
       badgeClass: 'badge-danger',
       icon: 'error',
       spin: false,
-      desc: 'Rollback operation encountered an error while restoring files',
+      desc: d.rollbackError || 'The rollback did not finish',
     };
   }
 
@@ -147,7 +146,9 @@ export function resolveDeploymentStatus(
       badgeClass: 'badge-warning',
       icon: 'warning',
       spin: false,
-      desc: 'Run was interrupted before completion. Rollback is available.',
+      desc: d.changedServer
+        ? 'QuickFTP stopped during this run. The server may hold a mix of old and new files.'
+        : 'QuickFTP stopped before this run changed anything on the server.',
     };
   }
 
@@ -199,18 +200,36 @@ export function resolveDeploymentStatus(
 }
 
 /**
+ * Stages this run was never going to do, so they must not look completed.
+ */
+export function skippedStages(d: DeploymentDTO): Set<string> {
+  const withoutBackup =
+    d.backupMode === 'none' ||
+    // Older runs did not record the mode, but every backup left a folder.
+    (!d.backupMode && d.status === 'completed' && !d.backupDir);
+  if (withoutBackup) return new Set(['backup', 'verify_backup', 'delete']);
+  return new Set(d.backupMode && !d.deleteExtra ? ['delete'] : []);
+}
+
+/**
  * Resolves the state of an individual pipeline stage for a deployment run.
  */
 export function resolveStageState(
   stageKey: string,
   currentPhase: string,
   overallStatus: DeploymentExecutionStatus,
-  hasOfflinePage = false
+  hasOfflinePage = false,
+  skipped: ReadonlySet<string> = new Set()
 ): 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped' {
   // If stage is IIS and offline page was not configured, it was skipped
-  if (stageKey === 'iis_offline' && !hasOfflinePage) {
+  if (
+    stageKey === 'iis_offline' &&
+    !hasOfflinePage &&
+    currentPhase !== 'iis_offline'
+  ) {
     return 'skipped';
   }
+  if (skipped.has(stageKey)) return 'skipped';
 
   const stageKeys = DEPLOYMENT_STAGES.map((s) => s.key);
   const currentIdx = stageKeys.indexOf(currentPhase);
@@ -313,48 +332,26 @@ export function formatChecksum(sha: string): string {
 }
 
 /**
- * Determines whether rollback / restore is possible for a deployment run.
- * Rules:
- * 1. Only the most recent deployment for a target connection can be rolled back.
- * 2. If a failed deployment is older (e.g. 3 deployments ago or not the latest deployment),
- *    the restore button MUST NOT be shown.
- * 3. The deployment must be in a failed, cancelled, or interrupted state.
- * 4. A verified backup directory must exist.
- * 5. It must not have already been rolled back.
+ * The question to ask before a rollback. It always names the server, because the
+ * backend checks the answer for older runs that did not record it.
  */
-export function isRollbackPossible(
-  d: DeploymentDTO,
-  allDeployments: DeploymentDTO[]
-): boolean {
-  if (!d || !d.backupDir) return false;
-  if (d.status === 'completed' || d.status === 'rolled_back') return false;
-
-  const isFailedOrCancelled =
-    d.status === 'failed' ||
-    d.status === 'cancelled' ||
-    d.cancelled === true ||
-    (d.status === 'running' && Boolean(d.errorMessage));
-
-  if (!isFailedOrCancelled) return false;
-
-  // Cannot rollback if any newer deployment exists for the same target connection
-  const hasNewerOnConnection = allDeployments.some(
-    (other) => other.id > d.id && other.connectionId === d.connectionId
-  );
-  if (hasNewerOnConnection) return false;
-
-  // Cannot rollback if this is not the latest failed deployment across the board
-  const latestFailedRun = allDeployments.find(
-    (other) =>
-      other.status === 'failed' ||
-      other.status === 'cancelled' ||
-      other.cancelled === true ||
-      (other.status === 'running' && Boolean(other.errorMessage))
-  );
-  if (!latestFailedRun || latestFailedRun.id !== d.id) {
-    return false;
-  }
-
-  return true;
+export function rollbackQuestion(d: DeploymentDTO): string {
+  const where = `${d.connectionHost || 'unknown host'}, folder ${d.remoteRoot || '/'}`;
+  return [
+    `Roll back deployment #${d.id}?`,
+    `Server: ${where}`,
+    d.targetRecorded
+      ? 'The files from before this run are restored from the local backup, and files the run added are removed.'
+      : 'This run is from an older version that did not record its server. Continue only if you are sure it went to the server above.',
+  ].join('\n\n');
 }
 
+/** The question to ask before settling an interrupted run without a rollback. */
+export function closeRunQuestion(d: DeploymentDTO): string {
+  if (!d.changedServer)
+    return `Close deployment #${d.id}?\n\nIt changed nothing on the server.`;
+  const later = d.canRollBack
+    ? 'You can still roll it back from the deployment history.'
+    : 'Check the site, or deploy again to bring it to a known state.';
+  return `Close deployment #${d.id} without rolling back?\n\nThe server may hold a mix of old and new files. ${later}`;
+}

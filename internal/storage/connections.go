@@ -52,38 +52,33 @@ func (db *DB) writeConnection(query string, c *Connection) error {
 	).Scan(&c.ID, &c.CreatedAt)
 }
 
+const connectionColumns = `id, name, host, port, protocol, username, remote_root, tls_verify, cred_target_key, created_at`
+
 func (db *DB) GetConnectionByName(name string) (*Connection, error) {
-	query := `
-	SELECT id, name, host, port, protocol, username, remote_root, tls_verify, cred_target_key, created_at
-	FROM connections
-	WHERE name = ?;
-	`
+	c, err := scanConnection(db.Conn.QueryRow(`SELECT `+connectionColumns+` FROM connections WHERE name = ?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("connection %q not found", name)
+	}
+	return c, err
+}
 
+func (db *DB) GetConnection(id int64) (*Connection, error) {
+	c, err := scanConnection(db.Conn.QueryRow(`SELECT `+connectionColumns+` FROM connections WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("connection %d not found", id)
+	}
+	return c, err
+}
+
+func scanConnection(row *sql.Row) (*Connection, error) {
 	var c Connection
-	var protocolStr string
-	var tlsVerifyInt int
-
-	err := db.Conn.QueryRow(query, name).Scan(
-		&c.ID,
-		&c.Name,
-		&c.Host,
-		&c.Port,
-		&protocolStr,
-		&c.Username,
-		&c.RemoteRoot,
-		&tlsVerifyInt,
-		&c.CredTargetKey,
-		&c.CreatedAt,
-	)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("connection %q not found", name)
-		}
+	var protocol string
+	var tlsVerify int
+	if err := row.Scan(&c.ID, &c.Name, &c.Host, &c.Port, &protocol, &c.Username, &c.RemoteRoot, &tlsVerify, &c.CredTargetKey, &c.CreatedAt); err != nil {
 		return nil, err
 	}
-
-	c.Protocol = Protocol(protocolStr)
-	c.TLSVerify = tlsVerifyInt == 1
+	c.Protocol = Protocol(protocol)
+	c.TLSVerify = tlsVerify == 1
 	return &c, nil
 }
 

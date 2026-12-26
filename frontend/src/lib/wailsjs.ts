@@ -522,6 +522,10 @@ export async function startDeploy(
   opts: DeployOptions
 ): Promise<void> {
   beginDeploymentAttempt(projectName, connectionName);
+  updateDeploymentAttempt({
+    backupMode: opts.backupMode ?? 'all',
+    deleteExtra: opts.deleteExtra && opts.backupMode !== 'none',
+  });
   if (isWails) {
     try {
       await window.go.main.App.StartDeploy(projectName, connectionName, opts);
@@ -662,17 +666,27 @@ export async function cancelDeploy(): Promise<void> {
 
 export async function rollbackDeployment(
   deploymentId: number,
-  connectionName: string
+  confirmedHost: string
 ): Promise<void> {
   if (isWails) {
     return await window.go.main.App.RollbackDeployment(
       deploymentId,
-      connectionName
+      confirmedHost
     );
   }
   await delay(2000);
   const dep = mockDeployments.find((d) => d.id === deploymentId);
-  if (dep) dep.status = 'rolled_back';
+  if (dep) {
+    dep.status = 'rolled_back';
+    dep.canRollBack = false;
+  }
+}
+
+/** Settles an interrupted run without touching the server. */
+export async function closeInterruptedDeployment(id: number): Promise<void> {
+  if (isWails) return await window.go.main.App.CloseInterruptedDeployment(id);
+  const dep = mockDeployments.find((d) => d.id === id);
+  if (dep) dep.status = 'failed';
 }
 
 export async function getProjectDeployments(
@@ -752,17 +766,6 @@ export function onEvent(
       if (idx >= 0) listeners.splice(idx, 1);
     }
   };
-}
-
-// Helper to look up names by ID (used in UI display)
-export function getConnectionNameById(id: number): string {
-  const conn = mockConnections.find((c) => c.id === id);
-  return conn?.name ?? `Connection #${id}`;
-}
-
-export function getProjectNameById(id: number): string {
-  const proj = mockProjects.find((p) => p.id === id);
-  return proj?.name ?? `Project #${id}`;
 }
 
 export async function exportData(): Promise<boolean> {

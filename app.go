@@ -70,6 +70,20 @@ type DeploymentDTO struct {
 	StartedAt      string `json:"startedAt"`
 	FinishedAt     string `json:"finishedAt"`
 	Cancelled      bool   `json:"cancelled"`
+
+	// TargetRecorded is false for runs made before the server was saved with each
+	// run; host and folder then show the connection as it is now.
+	TargetRecorded bool   `json:"targetRecorded"`
+	BackupMode     string `json:"backupMode"`
+	DeleteExtra    bool   `json:"deleteExtra"`
+	// ChangedServer is false only if the run is known to have changed nothing.
+	ChangedServer bool `json:"changedServer"`
+
+	CanRollBack bool `json:"canRollBack"`
+	// RollbackBlocked explains why an unsuccessful run cannot be rolled back.
+	RollbackBlocked string `json:"rollbackBlocked"`
+	RollbackStatus  string `json:"rollbackStatus"` // last attempt: running, completed, failed or empty
+	RollbackError   string `json:"rollbackError"`
 }
 
 // DeploymentFileDTO is the frontend-safe representation of a deployment file journal entry.
@@ -88,6 +102,7 @@ type DeploymentFileDTO struct {
 // DeployOptions carries optional settings the frontend passes to StartDeploy.
 type DeployOptions struct {
 	BackupMode       transfer.BackupMode `json:"backupMode"`
+	DeleteExtra      bool                `json:"deleteExtra"`
 	IISOfflinePage   string              `json:"iisOfflinePage"`
 	IISShutdownDelay int                 `json:"iisShutdownDelay"` // milliseconds
 }
@@ -115,6 +130,7 @@ type App struct {
 	service         *deploy.Service
 	deployMu        sync.Mutex
 	deployCancel    context.CancelFunc
+	activeRun       atomic.Int64 // deployment being built, transferred or rolled back now
 	settingsPath    string
 	activity        *transfer.ActivityManager
 	gate            *transfer.Gate
@@ -130,14 +146,18 @@ func (a *App) startup(ctx context.Context) {
 
 	paths, err := storage.InitAppPaths()
 	if err != nil {
-		log.Fatalf("init paths: %v", err)
+		a.fatalStartup("QuickFTP could not create its data folder", err)
 	}
 
 	db, err := storage.OpenDB(paths.DBPath)
 	if err != nil {
-		log.Fatalf("open database: %v", err)
+		a.fatalStartup("QuickFTP could not open its database. Your data was not changed", err)
 	}
 	a.db = db
+	// The single-instance lock guarantees that no other QuickFTP is rolling back.
+	if err := db.FailInterruptedRollbacks(); err != nil {
+		log.Printf("settle interrupted rollbacks: %v", err)
+	}
 	a.creds = creds.NewStore()
 	settingsPath := filepath.Join(paths.RootDir, "settings.json")
 	backupRoot := paths.BackupsDir
@@ -184,6 +204,57 @@ func (a *App) startup(ctx context.Context) {
 			a.activity.RecordDeploymentTransfer(deploymentID, connectionID, connectionName, remote, local, total, bytes, status, detail)
 		},
 	}
+}
+
+func (a *App) fatalStartup(message string, err error) {
+	_, _ = wailsRuntime.MessageDialog(a.ctx, wailsRuntime.MessageDialogOptions{Type: wailsRuntime.ErrorDialog, Title: "QuickFTP cannot start", Message: message + ".\n\n" + err.Error()})
+	log.Fatalf("%s: %v", message, err)
+}
+
+// beforeClose asks before work in progress is stopped. Returning true keeps the
+// window open.
+func (a *App) beforeClose(ctx context.Context) bool {
+	message := a.closeWarning()
+	if message == "" {
+		return false
+	}
+	answer, err := wailsRuntime.MessageDialog(ctx, wailsRuntime.MessageDialogOptions{
+		Type: wailsRuntime.QuestionDialog, Title: "Close QuickFTP?", Message: message,
+		Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
+	})
+	return err != nil || answer != "Yes"
+}
+
+// closeWarning describes the work that closing would stop, or returns "".
+func (a *App) closeWarning() string {
+	a.deployMu.Lock()
+	deploying := a.deployCancel != nil
+	a.deployMu.Unlock()
+	if deploying {
+		return "A deployment or rollback is running. Closing stops it and may leave a mix of old and new files on the server. If the run has a backup, you can roll it back the next time you start QuickFTP.\n\nClose anyway?"
+	}
+	if a.activity == nil {
+		return ""
+	}
+	active := 0
+	for _, t := range a.activity.List() {
+		if t.Status == "Queued" || t.Status == "Running" {
+			active++
+		}
+	}
+	if active == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d file transfer(s) are not finished. Closing stops them.\n\nClose anyway?", active)
+}
+
+// showWindow answers a second start of QuickFTP by bringing up the open window.
+func (a *App) showWindow() {
+	if a.ctx == nil {
+		return
+	}
+	wailsRuntime.WindowUnminimise(a.ctx)
+	wailsRuntime.Show(a.ctx)
 }
 
 func (a *App) GetSettings() SettingsDTO {
@@ -475,6 +546,7 @@ func (a *App) StartDeploy(projectName, connectionName string, opts DeployOptions
 	service.TransferLog = recordLog
 	service.DeploymentStarted = func(id int64) {
 		runID.Store(id)
+		a.activeRun.Store(id)
 		wailsRuntime.EventsEmit(a.ctx, "deploy:recorded", map[string]interface{}{"deploymentId": id})
 	}
 	service.PhaseLog = func(phase string) {
@@ -483,6 +555,7 @@ func (a *App) StartDeploy(projectName, connectionName string, opts DeployOptions
 
 	deployOpts := deploy.Options{
 		BackupMode:       opts.BackupMode,
+		DeleteExtra:      opts.DeleteExtra,
 		IISOfflinePage:   opts.IISOfflinePage,
 		IISShutdownDelay: time.Duration(opts.IISShutdownDelay) * time.Millisecond,
 	}
@@ -491,6 +564,7 @@ func (a *App) StartDeploy(projectName, connectionName string, opts DeployOptions
 		defer a.deployWorkers.Done()
 		defer func() {
 			cancel()
+			a.activeRun.Store(0)
 			a.deployMu.Lock()
 			a.deployCancel = nil
 			a.deployMu.Unlock()
@@ -533,8 +607,9 @@ func (a *App) CancelDeploy() error {
 	return nil
 }
 
-// RollbackDeployment rolls back a specific deployment.
-func (a *App) RollbackDeployment(deploymentID int64, connectionName string) error {
+// RollbackDeployment undoes a deployment on the server it was sent to.
+// confirmedHost is the host shown to the user when they agreed.
+func (a *App) RollbackDeployment(deploymentID int64, confirmedHost string) error {
 	a.deployMu.Lock()
 	if a.closing || a.deployCancel != nil {
 		a.deployMu.Unlock()
@@ -543,16 +618,37 @@ func (a *App) RollbackDeployment(deploymentID int64, connectionName string) erro
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.deployCancel = cancel
 	a.deployWorkers.Add(1)
+	a.activeRun.Store(deploymentID)
 	service := *a.service
 	a.deployMu.Unlock()
 	defer a.deployWorkers.Done()
 	defer func() {
 		cancel()
+		a.activeRun.Store(0)
 		a.deployMu.Lock()
 		a.deployCancel = nil
 		a.deployMu.Unlock()
 	}()
-	return service.Rollback(ctx, deploymentID, connectionName)
+	return service.Rollback(ctx, deploymentID, confirmedHost)
+}
+
+// CloseInterruptedDeployment settles a run that a crash left unfinished, without
+// touching the server. A run with a usable backup can still be rolled back later.
+func (a *App) CloseInterruptedDeployment(deploymentID int64) error {
+	a.deployMu.Lock()
+	defer a.deployMu.Unlock()
+	if a.deployCancel != nil {
+		return fmt.Errorf("wait for the active deployment or rollback to finish")
+	}
+	d, err := a.db.GetDeployment(deploymentID)
+	if err != nil {
+		return err
+	}
+	detail := "QuickFTP stopped before this run changed anything on the server."
+	if d.FirstRemoteWriteAt.Valid {
+		detail = "QuickFTP stopped during this run. The server may hold a mix of old and new files."
+	}
+	return a.db.CloseInterrupted(deploymentID, detail)
 }
 
 func (a *App) ListRemoteDirectory(connectionID int64, remotePath string) ([]transfer.RemoteFile, error) {
@@ -932,15 +1028,17 @@ func (a *App) GetDeployment(id int64) (*DeploymentDTO, error) {
 	return &dto, nil
 }
 
-// GetPendingDeployments returns all currently running deployments.
+// GetPendingDeployments returns runs that an earlier session left unfinished.
 func (a *App) GetPendingDeployments() ([]DeploymentDTO, error) {
 	deps, err := a.db.PendingDeployments()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DeploymentDTO, len(deps))
-	for i, d := range deps {
-		out[i] = a.deploymentToDTO(d)
+	out := []DeploymentDTO{}
+	for _, d := range deps {
+		if d.ID != a.activeRun.Load() {
+			out = append(out, a.deploymentToDTO(d))
+		}
 	}
 	return out, nil
 }
@@ -1007,7 +1105,10 @@ func (a *App) deploymentToDTO(d storage.Deployment) DeploymentDTO {
 		ErrorMessage: errMsg,
 		StartedAt:    d.StartedAt.Format(time.RFC3339),
 		FinishedAt:   finished,
-		Cancelled:    strings.Contains(errMsg, context.Canceled.Error()),
+		Cancelled:    d.Status == "failed" && strings.Contains(errMsg, context.Canceled.Error()),
+
+		BackupMode:    d.BackupMode,
+		ChangedServer: d.FirstRemoteWriteAt.Valid,
 	}
 
 	if a.db != nil {
@@ -1023,6 +1124,28 @@ func (a *App) deploymentToDTO(d storage.Deployment) DeploymentDTO {
 			dto.ConnectionName = c.Name
 			dto.ConnectionHost = c.Host
 			dto.RemoteRoot = c.RemoteRoot
+		}
+		if last, err := a.db.LastRollback(d.ID); err == nil && last != nil {
+			dto.RollbackStatus, dto.RollbackError = last.Status, last.ErrorMessage
+		}
+	}
+	if d.Target != nil {
+		dto.TargetRecorded = true
+		dto.ConnectionHost, dto.RemoteRoot = d.Target.Host, d.Target.RemoteRoot
+	}
+	// Older runs always deleted extra files when they had a backup.
+	dto.DeleteExtra = d.BackupDir != ""
+	if d.DeleteExtra.Valid {
+		dto.DeleteExtra = d.DeleteExtra.Bool
+	}
+	// A failed run is settled even while its worker is still winding down, which is
+	// when the UI asks again.
+	settled := d.Status == "failed" || (d.Status == "running" && d.ID != a.activeRun.Load())
+	if a.service != nil && settled {
+		if _, err := a.service.PlanRollback(&d); err != nil {
+			dto.RollbackBlocked = err.Error()
+		} else {
+			dto.CanRollBack = true
 		}
 	}
 

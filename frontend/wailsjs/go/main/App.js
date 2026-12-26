@@ -18,6 +18,10 @@ export function ClearTransferHistory(arg1) {
   return window['go']['main']['App']['ClearTransferHistory'](arg1);
 }
 
+export function CloseInterruptedDeployment(arg1) {
+  return window['go']['main']['App']['CloseInterruptedDeployment'](arg1);
+}
+
 export function DeleteConnection(arg1) {
   return window['go']['main']['App']['DeleteConnection'](arg1);
 }
@@ -32,6 +36,18 @@ export function DeleteRemoteEntries(arg1, arg2) {
 
 export function DeleteRemoteEntry(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeleteRemoteEntry'](arg1, arg2, arg3);
+}
+
+export function DownloadSelection(arg1, arg2) {
+  return window['go']['main']['App']['DownloadSelection'](arg1, arg2);
+}
+
+export function ExportData() {
+  return window['go']['main']['App']['ExportData']();
+}
+
+export function ExportProfile(arg1, arg2) {
+  return window['go']['main']['App']['ExportProfile'](arg1, arg2);
 }
 
 export function GetConnections() {
@@ -72,6 +88,14 @@ export function GetSettings() {
 
 export function GetTransfers() {
   return window['go']['main']['App']['GetTransfers']();
+}
+
+export function ImportData() {
+  return window['go']['main']['App']['ImportData']();
+}
+
+export function ImportProfile(arg1) {
+  return window['go']['main']['App']['ImportProfile'](arg1);
 }
 
 export function ListRemoteDirectory(arg1, arg2) {

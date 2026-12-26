@@ -16,6 +16,52 @@ type Deployment struct {
 	ErrorMessage sql.NullString
 	StartedAt    time.Time
 	FinishedAt   sql.NullTime
+	// Target is the server this run was sent to. It is nil for runs made before
+	// targets were recorded.
+	Target      *RunTarget
+	ProjectName string
+	BackupMode  string
+	// DeleteExtra is not valid for older runs.
+	DeleteExtra sql.NullBool
+	// FirstRemoteWriteAt is set before the first change to the server, so a run
+	// without it is known to have changed nothing.
+	FirstRemoteWriteAt sql.NullTime
+}
+
+const deploymentColumns = `d.id, d.project_id, d.connection_id, d.status, d.current_phase, d.backup_dir, d.error_message, d.started_at, d.finished_at,
+	d.host, d.port, d.protocol, d.username, d.remote_root, d.tls_verify, d.project_name, d.backup_mode, d.delete_extra, d.first_remote_write_at`
+
+func scanDeployment(row interface{ Scan(...any) error }) (Deployment, error) {
+	var d Deployment
+	var host, protocol, username, root, projectName, backupMode sql.NullString
+	var port sql.NullInt64
+	var tlsVerify sql.NullBool
+	err := row.Scan(&d.ID, &d.ProjectID, &d.ConnectionID, &d.Status, &d.CurrentPhase, &d.BackupDir, &d.ErrorMessage, &d.StartedAt, &d.FinishedAt,
+		&host, &port, &protocol, &username, &root, &tlsVerify, &projectName, &backupMode, &d.DeleteExtra, &d.FirstRemoteWriteAt)
+	if err != nil {
+		return d, err
+	}
+	d.ProjectName, d.BackupMode = projectName.String, backupMode.String
+	if host.Valid {
+		d.Target = &RunTarget{Host: host.String, Port: int(port.Int64), Protocol: Protocol(protocol.String), Username: username.String, RemoteRoot: root.String, TLSVerify: tlsVerify.Bool}
+	}
+	return d, nil
+}
+
+func scanDeployments(rows *sql.Rows, err error) ([]Deployment, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Deployment
+	for rows.Next() {
+		d, err := scanDeployment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 type DeploymentFile struct {
@@ -31,12 +77,36 @@ type DeploymentFile struct {
 }
 
 // StartDeployment writes the durable deployment record before any remote changes.
+// It copies the target from the connection profile, which can be edited later.
 func (db *DB) StartDeployment(projectID, connectionID int64, backupDir string) (int64, error) {
-	res, err := db.Conn.Exec(`INSERT INTO deployments(project_id, connection_id, status, current_phase, backup_dir) VALUES(?, ?, 'running', 'planning', ?)`, projectID, connectionID, backupDir)
+	res, err := db.Conn.Exec(`INSERT INTO deployments(project_id, connection_id, status, current_phase, backup_dir, host, port, protocol, username, remote_root, tls_verify, project_name)
+		SELECT p.id, c.id, 'running', 'planning', ?, c.host, c.port, c.protocol, c.username, c.remote_root, c.tls_verify, p.name
+		FROM connections c, projects p WHERE c.id=? AND p.id=?`, backupDir, connectionID, projectID)
 	if err != nil {
 		return 0, fmt.Errorf("start deployment: %w", err)
 	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return 0, fmt.Errorf("start deployment: project %d or connection %d no longer exists", projectID, connectionID)
+	}
 	return res.LastInsertId()
+}
+
+// SetDeploymentOptions records what the run was allowed to do.
+func (db *DB) SetDeploymentOptions(id int64, backupMode string, deleteExtra bool) error {
+	_, err := db.Conn.Exec(`UPDATE deployments SET backup_mode=?, delete_extra=? WHERE id=? AND status='running'`, backupMode, deleteExtra, id)
+	return err
+}
+
+// MarkRemoteWrite must succeed before a run changes the server for the first time.
+func (db *DB) MarkRemoteWrite(id int64) error {
+	res, err := db.Conn.Exec(`UPDATE deployments SET first_remote_write_at=COALESCE(first_remote_write_at, CURRENT_TIMESTAMP) WHERE id=?`, id)
+	if err != nil {
+		return fmt.Errorf("record first server change: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("record first server change: deployment %d not found", id)
+	}
+	return nil
 }
 
 func (db *DB) SetDeploymentPhase(id int64, phase string) error {
@@ -80,25 +150,11 @@ func (db *DB) JournalFile(deploymentID int64, path, stage, status string, size i
 }
 
 func (db *DB) PendingDeployments() ([]Deployment, error) {
-	rows, err := db.Conn.Query(`SELECT id, project_id, connection_id, status, current_phase, backup_dir, error_message, started_at, finished_at FROM deployments WHERE status='running' ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Deployment
-	for rows.Next() {
-		var d Deployment
-		if err := rows.Scan(&d.ID, &d.ProjectID, &d.ConnectionID, &d.Status, &d.CurrentPhase, &d.BackupDir, &d.ErrorMessage, &d.StartedAt, &d.FinishedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return scanDeployments(db.Conn.Query(`SELECT ` + deploymentColumns + ` FROM deployments d WHERE d.status='running' ORDER BY d.id`))
 }
 
 func (db *DB) GetDeployment(id int64) (*Deployment, error) {
-	var d Deployment
-	err := db.Conn.QueryRow(`SELECT id, project_id, connection_id, status, current_phase, backup_dir, error_message, started_at, finished_at FROM deployments WHERE id=?`, id).Scan(&d.ID, &d.ProjectID, &d.ConnectionID, &d.Status, &d.CurrentPhase, &d.BackupDir, &d.ErrorMessage, &d.StartedAt, &d.FinishedAt)
+	d, err := scanDeployment(db.Conn.QueryRow(`SELECT `+deploymentColumns+` FROM deployments d WHERE d.id=?`, id))
 	if err != nil {
 		return nil, err
 	}

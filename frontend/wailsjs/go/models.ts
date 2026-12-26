@@ -31,6 +31,8 @@ export namespace main {
 	    }
 	}
 	export class DeployOptions {
+	    backupMode: string;
+	    deleteExtra: boolean;
 	    iisOfflinePage: string;
 	    iisShutdownDelay: number;
 	
@@ -40,6 +42,8 @@ export namespace main {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.backupMode = source["backupMode"];
+	        this.deleteExtra = source["deleteExtra"];
 	        this.iisOfflinePage = source["iisOfflinePage"];
 	        this.iisShutdownDelay = source["iisShutdownDelay"];
 	    }
@@ -62,6 +66,14 @@ export namespace main {
 	    startedAt: string;
 	    finishedAt: string;
 	    cancelled: boolean;
+	    targetRecorded: boolean;
+	    backupMode: string;
+	    deleteExtra: boolean;
+	    changedServer: boolean;
+	    canRollBack: boolean;
+	    rollbackBlocked: string;
+	    rollbackStatus: string;
+	    rollbackError: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new DeploymentDTO(source);
@@ -86,6 +98,14 @@ export namespace main {
 	        this.startedAt = source["startedAt"];
 	        this.finishedAt = source["finishedAt"];
 	        this.cancelled = source["cancelled"];
+	        this.targetRecorded = source["targetRecorded"];
+	        this.backupMode = source["backupMode"];
+	        this.deleteExtra = source["deleteExtra"];
+	        this.changedServer = source["changedServer"];
+	        this.canRollBack = source["canRollBack"];
+	        this.rollbackBlocked = source["rollbackBlocked"];
+	        this.rollbackStatus = source["rollbackStatus"];
+	        this.rollbackError = source["rollbackError"];
 	    }
 	}
 	export class DeploymentFileDTO {
@@ -114,6 +134,52 @@ export namespace main {
 	        this.sha256Local = source["sha256Local"];
 	        this.errorDetail = source["errorDetail"];
 	        this.updatedAt = source["updatedAt"];
+	    }
+	}
+	export class DownloadSelectionItem {
+	    path: string;
+	    isDir: boolean;
+	    size: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DownloadSelectionItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.isDir = source["isDir"];
+	        this.size = source["size"];
+	    }
+	}
+	export class DownloadSelectionResult {
+	    queued: number;
+	    errors: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new DownloadSelectionResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.queued = source["queued"];
+	        this.errors = source["errors"];
+	    }
+	}
+	export class ImportResult {
+	    connections: number;
+	    projects: number;
+	    skipped: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.connections = source["connections"];
+	        this.projects = source["projects"];
+	        this.skipped = source["skipped"];
 	    }
 	}
 	export class ProjectDTO {
@@ -285,6 +351,7 @@ export namespace transfer {
 	    connectionName: string;
 	    remotePath: string;
 	    localPath: string;
+	    downloadRoot?: string;
 	    status: string;
 	    bytes: number;
 	    total: number;
@@ -312,6 +379,7 @@ export namespace transfer {
 	        this.connectionName = source["connectionName"];
 	        this.remotePath = source["remotePath"];
 	        this.localPath = source["localPath"];
+	        this.downloadRoot = source["downloadRoot"];
 	        this.status = source["status"];
 	        this.bytes = source["bytes"];
 	        this.total = source["total"];

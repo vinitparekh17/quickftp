@@ -1,7 +1,11 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { getProjectIcon, getStatusIcon } from '../icons';
-  import { formatDuration, formatDateTime } from '../deploymentUtils';
+  import { getProjectIcon } from '../icons';
+  import {
+    formatDuration,
+    formatDateTime,
+    resolveDeploymentStatus,
+  } from '../deploymentUtils';
   import { onMount } from 'svelte';
   import {
     currentPage,
@@ -14,6 +18,7 @@
     requestedDeploymentId,
     deployStatus,
     activeDeployment,
+    activeDeploymentId,
     addToast,
   } from '../stores';
   import {
@@ -59,19 +64,6 @@
   function createProject() {
     $newProjectRequested = true;
     $currentPage = 'projects';
-  }
-  function statusLabel(status: string, cancelled = false) {
-    if (cancelled) return 'Cancelled';
-    return (
-      (
-        {
-          completed: 'Success',
-          failed: 'Failed',
-          running: 'In progress',
-          rolled_back: 'Rolled back',
-        } as Record<string, string>
-      )[status] || status
-    );
   }
 </script>
 
@@ -196,7 +188,12 @@
                   ><th>Duration</th></tr
                 ></thead
               ><tbody>
-                {#each $deploymentHistory.slice(0, 5) as run (run.id)}
+                {#each $deploymentHistory.slice(0, 5) as run (run.id)}{@const status =
+                    resolveDeploymentStatus(
+                      run,
+                      $activeDeploymentId,
+                      $deployStatus === 'running'
+                    )}
                   <tr
                     ><td
                       ><button class="run-link" on:click={() => openRun(run.id)}
@@ -215,12 +212,12 @@
                     ><td
                       ><span
                         class="activity-status"
-                        class:success={run.status === 'completed'}
-                        class:failed={run.status === 'failed' && !run.cancelled}
+                        class:success={status.key === 'completed'}
+                        class:failed={status.key === 'failed'}
                         ><Icon
-                          name={getStatusIcon(run.status, run.cancelled)}
+                          name={status.icon}
                           size={12}
-                        />{statusLabel(run.status, run.cancelled)}</span
+                        />{status.label}</span
                       ></td
                     ><td class="text-muted">{formatDateTime(run.startedAt)}</td
                     ><td class="text-muted"

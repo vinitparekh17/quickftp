@@ -72,7 +72,7 @@
         tlsVerify,
         createdAt: '',
       });
-      addToast('success', 'Connection test succeeded! Remote host verified.');
+      addToast('success', 'Login works. The remote folder and write access were not checked.');
     } catch (err: any) {
       errorMsg = err.message || 'Connection test failed';
       addToast('error', `Test failed: ${errorMsg}`);

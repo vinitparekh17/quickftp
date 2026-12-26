@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import { transferProfile } from '../profileBackup';
   import { getProjectIcon } from '../icons';
+  import { resolveDeploymentStatus } from '../deploymentUtils';
   import { onMount, tick } from 'svelte';
   import type { ProjectDTO } from '../types';
   import {
@@ -14,6 +15,7 @@
     selectedProjectName,
     newProjectRequested,
     addToast,
+    activeDeploymentId,
   } from '../stores';
   import { getProjects, getDeploymentHistory, deleteProject } from '../wailsjs';
   import ProjectForm from './ProjectForm.svelte';
@@ -261,7 +263,11 @@
                   ></td
                 >
                 <td
-                  >{#if last}<button
+                  >{#if last}{@const status = resolveDeploymentStatus(
+                      last,
+                      $activeDeploymentId,
+                      $deployStatus === 'running'
+                    )}<button
                       class="run-link"
                       on:click={() => {
                         $deploymentProjectId = p.id;
@@ -270,16 +276,9 @@
                       }}
                       ><span
                         class="activity-status"
-                        class:success={last.status === 'completed'}
-                        class:failed={last.status === 'failed' &&
-                          !last.cancelled}
-                        >{last.cancelled
-                          ? 'Cancelled'
-                          : last.status === 'completed'
-                            ? 'Success'
-                            : last.status === 'failed'
-                              ? 'Failed'
-                              : last.status}</span
+                        class:success={status.key === 'completed'}
+                        class:failed={status.key === 'failed'}
+                        >{status.label}</span
                       ><span>#{last.id}</span></button
                     >{:else}<span class="text-muted">No runs</span>{/if}</td
                 >
