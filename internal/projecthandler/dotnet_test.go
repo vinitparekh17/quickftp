@@ -92,3 +92,35 @@ func TestDotNetFirstPublishIncludesCompleteOutputByDefault(t *testing.T) {
 		t.Fatalf("first deployment lost publish files: %+v, %v", artifacts, err)
 	}
 }
+
+func TestDotNetFindsOutputForOneSystem(t *testing.T) {
+	const net10 = "<TargetFramework>net10.0</TargetFramework>"
+	const winInFile = net10 + "<RuntimeIdentifier>win-x64</RuntimeIdentifier>"
+	for _, c := range []struct{ properties, command, want string }{
+		{net10, "dotnet publish -c Release", "net10.0"},
+		{net10, "dotnet publish -c Release -r win-x64 --self-contained false", "net10.0/win-x64"},
+		{net10, "dotnet  publish --configuration Release --runtime linux-x64", "net10.0/linux-x64"},
+		{winInFile, "dotnet publish -c Release", "net10.0/win-x64"},
+		{winInFile, "dotnet publish -c Release -r win-x86 --self-contained false", "net10.0/win-x86"},
+	} {
+		root := writeDotNetProject(t, t.TempDir(), "API", "Microsoft.NET.Sdk.Web", c.properties)
+		for _, output := range []string{"auto", "bin/Release/net8.0/publish"} {
+			p, err := resolveDotNet(Project{LocalPath: root, BuildCommand: c.command, OutputRelPath: output}, nil)
+			want := filepath.FromSlash("bin/Release/" + c.want + "/publish")
+			if err != nil || p.OutputRelPath != want {
+				t.Errorf("%s: got %s, %v; want %s", c.command, p.OutputRelPath, err, want)
+			}
+		}
+	}
+	for _, c := range []struct{ properties, command string }{
+		{net10 + `<RuntimeIdentifier Condition="'$(OS)' == 'Windows_NT'">win-x64</RuntimeIdentifier>`, "dotnet publish -c Release"},
+		{net10 + "<RuntimeIdentifier>$(Target)</RuntimeIdentifier>", "dotnet publish -c Release"},
+		{net10, "dotnet publish -c Release -r ../x"},
+		{net10, "dotnet publish -c Release -o out"},
+	} {
+		root := writeDotNetProject(t, t.TempDir(), "API", "Microsoft.NET.Sdk.Web", c.properties)
+		if p, err := resolveDotNet(Project{LocalPath: root, BuildCommand: c.command, OutputRelPath: "auto"}, nil); err == nil {
+			t.Errorf("%s: guessed %s", c.command, p.OutputRelPath)
+		}
+	}
+}

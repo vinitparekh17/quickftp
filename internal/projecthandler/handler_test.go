@@ -2,6 +2,7 @@ package projecthandler
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -117,5 +118,59 @@ func TestArtifactExcludeMatchesDirectoryContents(t *testing.T) {
 		if err != nil || uploadErr != nil || got != tc.want || upload == tc.want {
 			t.Errorf("%s: excluded=%v, upload=%v, want excluded=%v, errors=%v/%v", tc.rel, got, upload, tc.want, err, uploadErr)
 		}
+	}
+}
+
+func TestKeepMatcher(t *testing.T) {
+	keeps := func(raw, name string) bool {
+		t.Helper()
+		keep, err := KeepMatcher(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := keep(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, raw := range []string{"", "{}", `{"include":[],"exclude":[]}`, `{"keep":null}`} {
+		for _, name := range []string{"start.sh", "License.config", "MyLicense.dat", "licenses/key.txt", "appsettings.Production.json", ".well-known/acme/x"} {
+			if !keeps(raw, name) {
+				t.Errorf("%s: %s is not kept by default", raw, name)
+			}
+		}
+		for _, name := range []string{"old.dll", "runtimes/win-x64/native/a.dll", "js/build.sh"} {
+			if keeps(raw, name) {
+				t.Errorf("%s: %s is kept", raw, name)
+			}
+		}
+	}
+	if keeps(`{"keep":[]}`, "start.sh") {
+		t.Error("an emptied list still protects files")
+	}
+	own := `{"keep":["/Tools/","data\\\\keys","**/*.pem"]}`
+	for name, want := range map[string]bool{"tools/a/b.txt": true, "Data/Keys/1.xml": true, "a/b/c.PEM": true, "toolset.txt": false, "data/other": false} {
+		if keeps(own, name) != want {
+			t.Errorf("%s: kept=%v", name, !want)
+		}
+	}
+	// A rule that cannot match must be refused, not leave its file unprotected.
+	for _, rule := range []string{"", "/", ".", "../x", "C:/site/x", "a/[b"} {
+		raw, _ := json.Marshal(map[string][]string{"keep": {rule}})
+		if _, err := KeepMatcher(string(raw)); err == nil {
+			t.Errorf("rule %q accepted", rule)
+		}
+	}
+}
+
+func TestFrontendShowsTheDefaultKeepList(t *testing.T) {
+	raw, err := os.ReadFile("../../frontend/src/lib/projectRules.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "DEFAULT_KEEP = [\n  '" + strings.Join(DefaultKeep, "',\n  '") + "',\n];"
+	if !strings.Contains(strings.ReplaceAll(string(raw), "\r", ""), want) {
+		t.Fatal("DEFAULT_KEEP in projectRules.ts differs from DefaultKeep")
 	}
 }

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { profileSaved } from '../actions';
+  import {
+    publishCommand,
+    publishRuntime,
+    readRules,
+    RUNTIMES,
+  } from '../projectRules';
   import { addToast } from '../stores';
   import type { ProjectDTO } from '../types';
   import { saveProject, selectDirectory } from '../wailsjs';
@@ -13,7 +19,7 @@
 
   const DEFAULTS: Record<string, { build: string; output: string }> = {
     angular: { build: 'npm run build', output: 'dist' },
-    dotnet: { build: 'dotnet publish -c Release', output: 'auto' },
+    dotnet: { build: publishCommand(''), output: 'auto' },
   };
 
   // A copy, so that a refresh in the background does not undo what was typed.
@@ -26,19 +32,10 @@
   const rules = readRules(saved?.artifactRulesJson);
   let include = $state(rules.include.join('\n'));
   let exclude = $state(rules.exclude.join('\n'));
+  let keep = $state(rules.keep.join('\n'));
+  const runtime = $derived(publishRuntime(buildCommand));
   let saving = $state(false);
   let error = $state('');
-
-  function readRules(json: string | undefined) {
-    const list = (value: unknown): string[] =>
-      Array.isArray(value) ? value : [];
-    try {
-      const parsed = JSON.parse(json || '{}');
-      return { include: list(parsed.include), exclude: list(parsed.exclude) };
-    } catch {
-      return { include: [], exclude: [] };
-    }
-  }
 
   const lines = (text: string) =>
     text
@@ -50,6 +47,14 @@
     if (saved) return;
     buildCommand = DEFAULTS[projectType].build;
     outputRelPath = DEFAULTS[projectType].output;
+  }
+
+  // Each system has its own output folder, so an old folder would be wrong.
+  function runtimeChanged(event: Event) {
+    const id = (event.currentTarget as HTMLSelectElement).value;
+    if (id === 'own') return;
+    buildCommand = publishCommand(id);
+    outputRelPath = DEFAULTS.dotnet.output;
   }
 
   async function browse() {
@@ -80,6 +85,7 @@
         artifactRulesJson: JSON.stringify({
           include: lines(include),
           exclude: lines(exclude),
+          keep: lines(keep),
         }),
       });
       addToast('success', `Project "${name.trim()}" saved`);
@@ -131,6 +137,22 @@
           /><button type="button" class="btn" onclick={browse}>Browse…</button>
         </div>
       </div>
+      {#if projectType === 'dotnet'}
+        <label class="field full"
+          ><span>Publish for</span><select
+            class="input"
+            value={runtime ?? 'own'}
+            onchange={runtimeChanged}
+          >
+            {#each RUNTIMES as option (option.id)}<option value={option.id}
+                >{option.label}</option
+              >{/each}
+            {#if runtime === null}<option value="own"
+                >As in the build command below</option
+              >{/if}
+          </select></label
+        >
+      {/if}
       <label class="field wide"
         ><span>Build command</span><input
           class="input mono"
@@ -147,8 +169,19 @@
     </div>
     <p class="hint">
       {#if projectType === 'dotnet'}
-        "auto" finds the application and its .NET version. A build command of
-        your own needs the output folder, relative to the project folder.
+        {#if runtime === ''}
+          A portable build contains the native files of every system, which can
+          take hundreds of MB. Choose the server's system to leave out the
+          others.
+        {:else if runtime?.startsWith('win-')}
+          The server still needs .NET installed. On IIS, choose 32-bit if the
+          application pool allows 32-bit applications.
+        {:else if runtime}
+          The server still needs .NET installed.
+        {:else}
+          A build command of your own needs the output folder, relative to the
+          project folder.
+        {/if}
       {:else}
         The output folder holds the finished files, relative to the project
         folder.
@@ -168,13 +201,26 @@
           class="input mono"
           rows="4"
           bind:value={exclude}
-          placeholder={'*.pdb\nmedia'}
+          placeholder={'**/*.pdb\nmedia'}
         ></textarea></label
       >
     </div>
     <p class="hint">
       One path or pattern per line. Files you never publish also stay as they
       are on the server.
+    </p>
+    <label class="field"
+      ><span>Never delete these files on the server</span><textarea
+        class="input mono"
+        rows="4"
+        bind:value={keep}
+        placeholder={'start.sh\nlicenses'}
+      ></textarea></label
+    >
+    <p class="hint">
+      Kept even if you choose to delete files that are not in the build. *.sh
+      means the server folder itself, **/*.sh all folders. If the build contains
+      the file, it is still updated.
     </p>
   </form>
   {#snippet footer()}

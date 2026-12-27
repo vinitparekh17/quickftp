@@ -18,6 +18,7 @@ import (
 
 	"quickftp/internal/creds"
 	"quickftp/internal/deploy"
+	"quickftp/internal/projecthandler"
 	"quickftp/internal/storage"
 	"quickftp/internal/transfer"
 )
@@ -516,6 +517,9 @@ func (a *App) GetProjects() ([]ProjectDTO, error) {
 
 // SaveProject creates a project profile, or updates it if it has an ID.
 func (a *App) SaveProject(dto ProjectDTO) error {
+	if _, err := projecthandler.KeepMatcher(dto.ArtifactRulesJSON); err != nil {
+		return err
+	}
 	p := &storage.Project{
 		ID:                dto.ID,
 		Name:              dto.Name,

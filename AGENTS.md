@@ -10,7 +10,7 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
 
 - `internal/storage`: SQLite open, versioned migrations (`migrations.go`, tracked by `user_version`), AppData paths, connection and project persistence, deployment journal records, pending-deployment queries, list/delete CRUD operations.
 - `internal/creds`: credential-store interface with Windows Credential Manager and non-Windows in-memory implementations.
-- `internal/projecthandler`: Angular and .NET build runners, output discovery, artifact include/exclude glob rules, and streamed stdout/stderr callbacks.
+- `internal/projecthandler`: Angular and .NET build runners, output discovery (also for `-r <runtime>`), artifact include/exclude and server keep rules, and streamed stdout/stderr callbacks.
 - `internal/transfer`: FTP and explicit FTPS client, recursive listing, binary file operations, journaled deployment, local per-deployment backups, checksum verification, uncertain-operation reconciliation, stale-file deletion, and explicit rollback.
 - `internal/deploy`: `Service` connects saved profiles, credentials, handlers, and the transfer engine. Its `DeployProject` and `Rollback` methods are the main backend entry points.
 - `app.go` & `main.go`: Wails v2 runtime shell binding Go backend methods to the desktop UI, providing DTO conversions, background deployment lifecycle, and real-time event streaming (`deploy:started`, `deploy:phase`, `deploy:log`, `deploy:complete`, `deploy:error`).
@@ -68,6 +68,7 @@ The application architecture spans four core milestones. The desktop shell and c
 - Once a live file is deleted for replacement, the rename must finish; see `Engine.putInPlace`. Do not make that step cancellable.
 - UI text may only claim what was checked. Do not call replacement atomic.
 - No keyboard shortcut may start a deployment, a rollback or a remote deletion without a question. Ask with `ask()` in `workspace.ts`, not `confirm()`; the focus starts on Cancel.
+- `DeleteExtra` must never delete a file that `projecthandler.KeepMatcher` protects. Projects without a saved `keep` list use `DefaultKeep`; `projectRules.ts` shows the same list, and a test compares them.
 - Never repeat a refused login; it can lock the account.
 - New components use Svelte 5 runes. The window must stay usable at 900×600; server and environment are never cut off.
 - Do not delete or replace a remote file until its backup is present and verified. Keep each deployment's backup path isolated.

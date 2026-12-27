@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { editConnection } from '../actions';
+  import { editConnection, editProject } from '../actions';
+  import { readRules } from '../projectRules';
   import { environmentLabel, securityLabel } from '../selectionScope';
   import { addToast, deployStatus } from '../stores';
   import type { DeployOptions } from '../types';
@@ -22,6 +23,7 @@
   let starting = $state(false);
 
   const project = $derived($selectedProject);
+  const keep = $derived(readRules(project?.artifactRulesJson).keep);
   const connection = $derived($selectedConnection);
   const folder = $derived(connection?.remoteRoot || '/');
 
@@ -115,9 +117,15 @@
     >
     {#if deleteExtra && backupMode !== 'none'}
       <p class="notice notice-error">
-        Everything in {folder} that is not in the build is deleted, including uploads
-        and settings files such as web.config, unless the project never publishes
-        it.
+        Everything in {folder} that is not in the build is deleted, including uploads.
+        Files the project never publishes are kept{#if keep.length}, and so are:
+          <span class="mono">{keep.join(', ')}</span>{:else}. No other files are
+          protected{/if}.
+        <button
+          type="button"
+          class="link"
+          onclick={() => editProject(project.id)}>Change…</button
+        >
       </p>
     {:else}
       <p class="hint">

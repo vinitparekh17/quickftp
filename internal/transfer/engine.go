@@ -54,13 +54,15 @@ type Engine struct {
 	Client                 Client
 	RemoteRoot, BackupRoot string
 	BackupMode             BackupMode
-	// DeleteExtra removes server files that are neither in the build nor excluded.
+	// DeleteExtra removes server files that are not in the build, excluded or kept.
 	// It is off unless the user asks for it, and never applies without a backup.
 	DeleteExtra bool
 	Excluded    func(relative string) (bool, error)
-	OnPhase     func(string)
-	OnStarted   func(int64)
-	OnLog       func(string, string)
+	// Keep protects server files from DeleteExtra. The build may still update them.
+	Keep      func(relative string) (bool, error)
+	OnPhase   func(string)
+	OnStarted func(int64)
+	OnLog     func(string, string)
 	// A non-empty page opts into the ASP.NET Core on IIS offline-file lifecycle.
 	IISOfflinePage   string
 	IISShutdownDelay time.Duration
@@ -182,8 +184,8 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 
 	type remoteEntry struct {
 		RemoteFile
-		relative string
-		excluded bool
+		relative       string
+		excluded, keep bool
 	}
 	remoteFiles := make([]remoteEntry, 0, len(remote))
 	existing := make(map[string]bool, len(remote))
@@ -203,7 +205,14 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 				return fail("discover", err)
 			}
 		}
-		remoteFiles = append(remoteFiles, remoteEntry{rf, rel, excluded})
+		keep := false
+		if e.Keep != nil {
+			keep, err = e.Keep(rel)
+			if err != nil {
+				return fail("discover", err)
+			}
+		}
+		remoteFiles = append(remoteFiles, remoteEntry{rf, rel, excluded, keep})
 		existing[rel] = true
 		if !skipBackup && !(excluded && e.BackupMode == BackupWithoutExcluded) {
 			backupTotal++
@@ -374,6 +383,10 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		}
 		if !deleteExtra {
 			kept++
+			continue
+		}
+		if rf.keep {
+			e.log("stdout", "Kept protected server file "+rel)
 			continue
 		}
 		if !backed[rel] {
