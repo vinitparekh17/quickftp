@@ -68,7 +68,19 @@ export function addToast(
   duration = 4000
 ) {
   const id = ++toastCounter;
-  toasts.update((t) => [...t, { id, type, message }]);
+  toasts.update((t) => {
+    const next = [...t, { id, type, message }];
+    // More than three would cover the buttons below. Errors stay longest.
+    if (next.length > 3)
+      next.splice(
+        Math.max(
+          0,
+          next.slice(0, -1).findIndex((m) => m.type !== 'error')
+        ),
+        1
+      );
+    return next;
+  });
   setTimeout(() => {
     toasts.update((t) => t.filter((m) => m.id !== id));
   }, duration);
