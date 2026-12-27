@@ -1,35 +1,40 @@
 <script lang="ts">
-  import Icon from './Icon.svelte';
-  import { createEventDispatcher } from 'svelte';
-  import type { ConnectionDTO } from '../types';
-  import { testConnection, saveConnection } from '../wailsjs';
+  import { untrack } from 'svelte';
+  import { profileSaved } from '../actions';
+  import { environmentLabel } from '../selectionScope';
   import { addToast } from '../stores';
+  import type { ConnectionDTO } from '../types';
+  import { saveConnection, testConnection } from '../wailsjs';
+  import { loadProfiles } from '../workspace';
+  import Dialog from './Dialog.svelte';
 
-  export let connection: ConnectionDTO | null = null;
+  let {
+    connection,
+    onclose,
+  }: { connection: ConnectionDTO | null; onclose: () => void } = $props();
 
-  const dispatch = createEventDispatcher();
+  // A copy, so that a refresh in the background does not undo what was typed.
+  const saved = untrack(() => connection);
+  let name = $state(saved?.name ?? '');
+  let environment = $state(saved?.environment ?? '');
+  let host = $state(saved?.host ?? '');
+  let port = $state(saved?.port ?? 21);
+  let protocol = $state(saved?.protocol ?? 'ftps_explicit');
+  let username = $state(saved?.username ?? '');
+  let password = $state('');
+  let remoteRoot = $state(saved?.remoteRoot ?? '/');
+  let tlsVerify = $state(saved?.tlsVerify ?? true);
 
-  let name = connection ? connection.name : '';
-  let host = connection ? connection.host : '';
-  let port = connection ? connection.port : 21;
-  let protocol = connection ? connection.protocol : 'ftps_explicit';
-  let username = connection ? connection.username : '';
-  let password = '';
-  let remoteRoot = connection ? connection.remoteRoot : '/';
-  let tlsVerify = connection ? connection.tlsVerify : true;
+  let busy = $state<'' | 'testing' | 'saving'>('');
+  let error = $state('');
+  let tested = $state(false);
 
-  let testing = false;
-  let saving = false;
-  let errorMsg = '';
-
-  function normalizeEndpoint() {
+  /** Takes a pasted address such as ftps://host/folder apart. */
+  function splitAddress(): boolean {
     const value = host.trim();
-    if (!/^ftps?:\/\//i.test(value)) return;
-
+    if (!/^ftps?:\/\//i.test(value)) return true;
     try {
       const url = new URL(value);
-      if (url.protocol !== 'ftp:' && url.protocol !== 'ftps:')
-        throw new Error('Unsupported URL scheme');
       if (
         !url.hostname ||
         url.search ||
@@ -37,240 +42,181 @@
         url.username ||
         url.password
       )
-        throw new Error('Invalid FTP URL');
+        throw new Error('not a plain address');
       host = url.hostname;
       if (url.port) port = Number(url.port);
       else if (url.protocol === 'ftps:') port = 990;
       if (url.pathname !== '/') remoteRoot = decodeURIComponent(url.pathname);
       protocol = url.protocol === 'ftps:' ? 'ftps_explicit' : 'ftp';
+      return true;
     } catch {
-      errorMsg =
-        'Enter a server name or an FTP/FTPS URL without credentials or query parameters';
+      error =
+        'Enter a server name, or an FTP or FTPS address without user name and password.';
+      return false;
     }
   }
 
-  async function handleTest() {
-    errorMsg = '';
-    normalizeEndpoint();
-    if (errorMsg) return;
-    if (!host || !username) {
-      errorMsg = 'Host and username are required to test connection';
-      return;
-    }
-    testing = true;
-    errorMsg = '';
+  const values = (): ConnectionDTO => ({
+    id: saved?.id ?? 0,
+    name: name.trim(),
+    environment,
+    host: host.trim(),
+    port: Number(port) || 21,
+    protocol,
+    username: username.trim(),
+    password,
+    remoteRoot: remoteRoot.trim() || '/',
+    tlsVerify,
+    createdAt: saved?.createdAt ?? '',
+  });
+
+  async function test() {
+    error = '';
+    tested = false;
+    if (!splitAddress()) return;
+    if (!host.trim() || !username.trim())
+      return (error = 'Enter the server and the user name first.');
+    busy = 'testing';
     try {
-      await testConnection({
-        id: connection ? connection.id : 0,
-        name: name || 'Test',
-        host,
-        port,
-        protocol,
-        username,
-        password,
-        remoteRoot,
-        tlsVerify,
-        createdAt: '',
-      });
-      addToast('success', 'Login works. The remote folder and write access were not checked.');
-    } catch (err: any) {
-      errorMsg = err.message || 'Connection test failed';
-      addToast('error', `Test failed: ${errorMsg}`);
+      await testConnection({ ...values(), name: name.trim() || 'Test' });
+      tested = true;
+    } catch (cause: any) {
+      error = `Login failed: ${cause?.message || cause}`;
     } finally {
-      testing = false;
+      busy = '';
+      // A test of the saved details is stored with the connection.
+      if (saved) void loadProfiles();
     }
   }
 
-  async function handleSave() {
-    errorMsg = '';
-    normalizeEndpoint();
-    if (errorMsg) return;
-    if (!name.trim()) {
-      errorMsg = 'Name is required';
-      return;
-    }
-    if (!host.trim()) {
-      errorMsg = 'Host is required';
-      return;
-    }
-    if (!username.trim()) {
-      errorMsg = 'Username is required';
-      return;
-    }
-    if (!connection && !password) {
-      errorMsg = 'Password is required for new connection';
-      return;
-    }
-
-    saving = true;
-    errorMsg = '';
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy) return;
+    error = '';
+    if (!splitAddress()) return;
+    if (!name.trim()) return (error = 'Enter a name.');
+    if (!host.trim()) return (error = 'Enter the server.');
+    if (!username.trim()) return (error = 'Enter the user name.');
+    if (!saved && !password) return (error = 'Enter the password.');
+    busy = 'saving';
     try {
-      await saveConnection({
-        id: connection ? connection.id : 0,
-        name: name.trim(),
-        host: host.trim(),
-        port: Number(port) || 21,
-        protocol,
-        username: username.trim(),
-        password,
-        remoteRoot: remoteRoot.trim() || '/',
-        tlsVerify,
-        createdAt: connection ? connection.createdAt : '',
-      });
-      addToast('success', `Connection "${name}" saved successfully`);
-      dispatch('saved');
-    } catch (err: any) {
-      errorMsg = err.message || 'Failed to save connection';
-      addToast('error', errorMsg);
+      const next = values();
+      await saveConnection(next);
+      addToast('success', `Connection "${next.name}" saved`);
+      await profileSaved('connection', next.name);
+      onclose();
+    } catch (cause: any) {
+      error = cause?.message || String(cause);
     } finally {
-      saving = false;
+      busy = '';
     }
-  }
-
-  function handleCancel() {
-    dispatch('cancel');
   }
 </script>
 
-<div class="modal-overlay">
-  <div class="modal">
-    <div class="modal-header">
-      <h3>{connection ? 'Edit Connection' : 'New Connection'}</h3>
-      <button class="modal-close" on:click={handleCancel} aria-label="Close dialog" title="Close"><Icon name="close" size={16} /></button>
-    </div>
-
-    <div class="modal-body">
-      {#if errorMsg}
-        <div
-          style="background: var(--color-danger-light); color: var(--color-danger); padding: 8px 12px; border-radius: var(--radius-sm); margin-bottom: 16px; font-size: 13px;"
-        >
-          {errorMsg}
-        </div>
-      {/if}
-
-      <div class="form-group">
-        <label class="form-label" for="conn-name">Connection Name</label>
-        <input
-          id="conn-name"
-          class="form-input"
-          type="text"
+<Dialog
+  title={saved ? `Edit connection "${saved.name}"` : 'Add connection'}
+  busy={busy === 'saving'}
+  {onclose}
+>
+  <form id="connection-form" onsubmit={save} oninput={() => (tested = false)}>
+    {#if error}<p class="notice notice-error" role="alert">{error}</p>{/if}
+    {#if tested}<p class="notice notice-success" role="status">
+        Login works. The folder and write access were not checked.
+      </p>{/if}
+    <div class="fields">
+      <label class="field wide"
+        ><span>Name</span><input
+          class="input"
           bind:value={name}
-          placeholder="e.g. Production IIS"
-        />
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label" for="conn-host">Host / Server</label>
-          <input
-            id="conn-host"
-            class="form-input"
-            type="text"
-            bind:value={host}
-            placeholder="ftp.example.com or ftps://ftp.example.com/site/wwwroot"
-          />
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="conn-port">Port</label>
-          <input
-            id="conn-port"
-            class="form-input"
-            type="number"
-            bind:value={port}
-            min="1"
-            max="65535"
-          />
-        </div>
-      </div>
-
-      <div class="form-group">
-        <label class="form-label" for="conn-protocol">Protocol</label>
-        <select id="conn-protocol" class="form-select" bind:value={protocol}>
+          data-autofocus
+          placeholder="Customer portal, live"
+        /></label
+      >
+      <label class="field"
+        ><span>Environment</span><select class="input" bind:value={environment}>
+          <option value="">Not set</option>
+          {#each ['dev', 'test', 'prod'] as option}<option value={option}
+              >{environmentLabel(option)}</option
+            >{/each}
+        </select></label
+      >
+      <label class="field wide"
+        ><span>Server</span><input
+          class="input"
+          bind:value={host}
+          placeholder="ftp.example.com"
+        /></label
+      >
+      <label class="field"
+        ><span>Port</span><input
+          class="input"
+          type="number"
+          min="1"
+          max="65535"
+          bind:value={port}
+        /></label
+      >
+      <label class="field wide"
+        ><span>Protocol</span><select class="input" bind:value={protocol}>
           <option value="ftps_explicit"
             >FTPS (port 21 explicit, port 990 implicit)</option
           >
-          <option value="ftp">Standard FTP (Insecure)</option>
-        </select>
-      </div>
-
-      <div class="form-row">
-        <div class="form-group">
-          <label class="form-label" for="conn-user">Username</label>
-          <input
-            id="conn-user"
-            class="form-input"
-            type="text"
-            bind:value={username}
-            autocomplete="off"
-          />
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="conn-pass">
-            Password {connection ? '(Leave blank to keep existing)' : ''}
-          </label>
-          <input
-            id="conn-pass"
-            class="form-input"
-            type="password"
-            bind:value={password}
-            autocomplete="new-password"
-          />
-        </div>
-      </div>
-
-      <div class="form-group">
-        <label class="form-label" for="conn-root">Remote Root Directory</label>
-        <input
-          id="conn-root"
-          class="form-input"
-          type="text"
+          <option value="ftp">FTP, not encrypted</option>
+        </select></label
+      >
+      <label class="field"
+        ><span>Folder on the server</span><input
+          class="input mono"
           bind:value={remoteRoot}
-          placeholder="/site/wwwroot or /"
-        />
-        <div class="form-hint">
-          Target remote directory where build artifacts will be published. A
-          path pasted in the server URL is moved here automatically.
-        </div>
-      </div>
-
-      {#if protocol === 'ftps_explicit'}
-        <div class="form-group">
-          <label class="form-check">
-            <input type="checkbox" bind:checked={tlsVerify} />
-            <span
-              >Verify TLS Certificate (Recommended: uncheck only for self-signed
-              certificates)</span
-            >
-          </label>
-        </div>
-      {/if}
-
-      <div class="form-actions">
-        <button
-          type="button"
-          class="btn btn-secondary"
-          on:click={handleTest}
-          disabled={testing || saving}
-        >
-          {testing ? 'Testing...' : 'Test Connection'}
-        </button>
-        <button
-          type="button"
-          class="btn btn-ghost"
-          on:click={handleCancel}
-          disabled={saving}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          on:click={handleSave}
-          disabled={saving || testing}
-        >
-          {saving ? 'Saving...' : 'Save Connection'}
-        </button>
-      </div>
+          placeholder="/site/wwwroot"
+        /></label
+      >
+      <label class="field wide"
+        ><span>User name</span><input
+          class="input"
+          bind:value={username}
+          autocomplete="off"
+        /></label
+      >
+      <label class="field"
+        ><span>Password</span><input
+          class="input"
+          type="password"
+          bind:value={password}
+          autocomplete="new-password"
+          placeholder={saved ? 'Leave empty to keep it' : ''}
+        /></label
+      >
     </div>
-  </div>
-</div>
+    {#if protocol === 'ftp'}
+      <p class="hint is-warning">
+        FTP sends the password and all files unencrypted. Use FTPS if the server
+        supports it.
+      </p>
+    {:else}
+      <label class="check"
+        ><input type="checkbox" bind:checked={tlsVerify} /><span
+          >Check the server's certificate. Turn this off only for a self-signed
+          certificate you trust.</span
+        ></label
+      >
+    {/if}
+  </form>
+  {#snippet footer()}
+    <button type="button" class="btn push" disabled={!!busy} onclick={test}
+      >{busy === 'testing' ? 'Testing…' : 'Test login'}</button
+    >
+    <button
+      type="button"
+      class="btn"
+      disabled={busy === 'saving'}
+      onclick={onclose}>Cancel</button
+    >
+    <button
+      type="submit"
+      form="connection-form"
+      class="btn btn-primary"
+      disabled={!!busy}>{busy === 'saving' ? 'Saving…' : 'Save'}</button
+    >
+  {/snippet}
+</Dialog>

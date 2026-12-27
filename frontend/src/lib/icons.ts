@@ -45,7 +45,9 @@ export type IconName =
   | 'angular'
   | 'dotnet'
   | 'deploy'
-  | 'transfer';
+  | 'transfer'
+  | 'maximize'
+  | 'minimize';
 
 /**
  * Returns a semantic icon name based on file extension and directory status.
@@ -53,7 +55,9 @@ export type IconName =
 export function getFileIcon(filePath: string, isDir: boolean): IconName {
   if (isDir) return 'folder';
   const name = filePath.split('/').pop() || '';
-  const ext = name.includes('.') ? name.split('.').pop()?.toLowerCase() || '' : '';
+  const ext = name.includes('.')
+    ? name.split('.').pop()?.toLowerCase() || ''
+    : '';
 
   switch (ext) {
     case 'dll':
@@ -119,39 +123,3 @@ export function getProjectIcon(projectType: string): IconName {
       return 'projects';
   }
 }
-
-/**
- * Returns a semantic icon name for a deployment/connection status.
- */
-export function getStatusIcon(status: string, cancelled = false): IconName {
-  if (cancelled || status === 'cancelled') return 'warning';
-  switch (status.toLowerCase()) {
-    case 'completed':
-    case 'success':
-    case 'connected':
-      return 'success';
-    case 'failed':
-    case 'error':
-      return 'error';
-    case 'running':
-    case 'checking':
-    case 'uploading':
-    case 'downloading':
-      return 'loader';
-    case 'rolled_back':
-      return 'rollback';
-    default:
-      return 'clock';
-  }
-}
-
-/**
- * Returns a semantic icon name for transfer direction.
- */
-export function getDirectionIcon(direction: string): IconName {
-  const dir = direction.toLowerCase();
-  if (dir.includes('upload')) return 'upload';
-  if (dir.includes('download')) return 'download';
-  return 'arrowUpRight';
-}
-

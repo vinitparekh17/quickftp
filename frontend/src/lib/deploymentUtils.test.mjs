@@ -5,6 +5,7 @@ import {
   closeRunQuestion,
   rollbackQuestion,
   skippedStages,
+  latestStates,
   formatDuration,
   formatBytes,
   formatChecksum,
@@ -173,8 +174,14 @@ import {
 
 // 2. Formatting tests
 {
-  assert.equal(formatDuration('2026-10-24T10:00:00Z', '2026-10-24T10:00:45Z'), '45s');
-  assert.equal(formatDuration('2026-10-24T10:00:00Z', '2026-10-24T10:02:15Z'), '2m 15s');
+  assert.equal(
+    formatDuration('2026-10-24T10:00:00Z', '2026-10-24T10:00:45Z'),
+    '45s'
+  );
+  assert.equal(
+    formatDuration('2026-10-24T10:00:00Z', '2026-10-24T10:02:15Z'),
+    '2m 15s'
+  );
 
   assert.equal(formatBytes(0), '0 B');
   assert.equal(formatBytes(512), '512 B');
@@ -182,7 +189,9 @@ import {
   assert.equal(formatBytes(1048576 * 2.5), '2.5 MB');
 
   assert.equal(
-    formatChecksum('3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b'),
+    formatChecksum(
+      '3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b'
+    ),
     '3a7bd3e236...dd4f1b'
   );
 }
@@ -190,8 +199,14 @@ import {
 // 3. Stage state tests
 {
   // When completed, every stage is completed
-  assert.equal(resolveStageState('build', 'complete', 'completed'), 'completed');
-  assert.equal(resolveStageState('upload', 'complete', 'completed'), 'completed');
+  assert.equal(
+    resolveStageState('build', 'complete', 'completed'),
+    'completed'
+  );
+  assert.equal(
+    resolveStageState('upload', 'complete', 'completed'),
+    'completed'
+  );
 
   // When running at 'upload', previous stages completed, current running, later pending
   assert.equal(resolveStageState('build', 'upload', 'running'), 'completed');
@@ -199,7 +214,10 @@ import {
   assert.equal(resolveStageState('delete', 'upload', 'running'), 'pending');
 
   // IIS offline skipped if not enabled
-  assert.equal(resolveStageState('iis_offline', 'complete', 'completed', false), 'skipped');
+  assert.equal(
+    resolveStageState('iis_offline', 'complete', 'completed', false),
+    'skipped'
+  );
 }
 
 // 4. Stages that a run never does must not look completed
@@ -227,18 +245,39 @@ import {
     changedServer: true,
     canRollBack: true,
   };
-  assert.match(rollbackQuestion(run), /ftp\.acme\.test, folder \/site/);
-  assert.doesNotMatch(rollbackQuestion(run), /older version/);
+  const text = (q) => [q.title, ...q.lines].join('\n');
+  assert.equal(rollbackQuestion(run).action, 'Roll back');
+  assert.match(text(rollbackQuestion(run)), /ftp\.acme\.test, folder \/site/);
+  assert.doesNotMatch(text(rollbackQuestion(run)), /older version/);
   assert.match(
-    rollbackQuestion({ ...run, targetRecorded: false }),
+    text(rollbackQuestion({ ...run, targetRecorded: false })),
     /did not record its server/
   );
-  assert.match(closeRunQuestion(run), /mix of old and new files.*still roll/s);
   assert.match(
-    closeRunQuestion({ ...run, changedServer: false }),
+    text(closeRunQuestion(run)),
+    /mix of old and new files.*still roll/s
+  );
+  assert.match(
+    text(closeRunQuestion({ ...run, changedServer: false })),
     /changed nothing/
   );
 }
 
-console.log('All deployment utility tests passed successfully.');
+// 6. A finished file is not also listed as pending
+{
+  const entry = (id, relativePath, stage, status) => ({
+    id,
+    relativePath,
+    stage,
+    status,
+  });
+  const shown = latestStates([
+    entry(3, 'a.js', 'upload', 'verified'),
+    entry(2, 'a.js', 'upload', 'pending'),
+    entry(1, 'a.js', 'backup', 'verified'),
+    entry(4, 'b.js', 'upload', 'pending'),
+  ]);
+  assert.deepEqual(shown.map((e) => e.id).sort(), [1, 3, 4]);
+}
 
+console.log('All deployment utility tests passed successfully.');

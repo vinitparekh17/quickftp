@@ -113,57 +113,58 @@ build/bin/QuickFTP.exe
 
 ## User Guide
 
+Everything is in one window. The bar at the top always shows what would be deployed where: project, connection, server, folder, environment and encryption. Below it are **Projects** and **Connections**, then **History** and the **Detail** pane. Output, transfers and the application log open at the bottom with `Ctrl+J`.
+
+The main actions are in the menu, and those for one item are in the menu of its row (right-click or `Shift+F10`). Press `F1` for all keyboard shortcuts. No shortcut starts a deployment or a rollback, and deleting always asks first. Drag the dividers to resize the panes, or move them with the arrow keys; double-click a divider to reset it.
+
 ### 1. Managing Connections
-Navigate to the **Connections** tab to register your FTP / FTPS servers:
-- **Protocol**: Choose between **Explicit FTPS (Recommended)** or **Standard FTP**.
+Choose **Connection → Add connection** (`Ctrl+Shift+N`):
+- **Environment**: Development, test or production. It is shown wherever the connection can be chosen. If it is not set, the review warns that the server may be a production server.
+- **Protocol**: Choose between **FTPS (recommended)** and unencrypted **FTP**.
 - **Host & Port**: Server hostname/IP and control port (default: 21).
 - **Credentials**: Username and password. Passwords are saved directly to the OS Credential Manager and are never displayed or stored in plain text.
-- **Remote Root**: Directory where artifacts should be placed (e.g. `/` or `/site/wwwroot`).
-- **TLS Verification**: Enabled by default; uncheck only if connecting to an internal server using self-signed certificates.
-- **Test Connection**: Click **Test** to verify connection and login credentials prior to saving.
+- **Folder on the server**: Directory where artifacts should be placed (e.g. `/` or `/site/wwwroot`).
+- **Certificate check**: Enabled by default; uncheck only if connecting to an internal server using self-signed certificates.
+- **Test login**: Checks the server and the login. The folder and write access are not checked. The list shows the result of the last test; changing the server, the user or the password clears it. A refused password is sent only once, so that a test does not lock the account.
 
 ### 2. Configuring Projects
-Navigate to the **Projects** tab:
+Choose **Project → Add project** (`Ctrl+N`):
 - **Type**: Select **Angular** or **.NET**.
-- **Local Path**: Absolute path to your local project repository.
+- **Project folder**: Absolute path to your local project repository.
 - **Build Command**: The build script executed before artifact collection (e.g. `npm run build` or `dotnet publish -c Release`). Leave blank if you build manually.
-- **Output Rel Path**: Path relative to the project root containing the compiled distribution files (e.g. `dist/my-app`). For .NET, use `auto` with `dotnet publish -c Release`: QuickFTP detects the declared target framework and can select a single web application one folder below a solution root. Conventional framework paths are adjusted for that command. Custom commands, inherited/conditional target frameworks, and ambiguous or multi-target projects need explicit configuration. Detection is logged and does not rewrite saved profiles.
-- **Artifact Rules (Optional JSON)**: Define include and exclude glob patterns:
-  ```json
-  {
-    "include": [],
-    "exclude": ["*.map", "appsettings.Development.json"]
-  }
-  ```
+- **Output folder**: Path relative to the project root containing the compiled distribution files (e.g. `dist/my-app`). For .NET, use `auto` with `dotnet publish -c Release`: QuickFTP detects the declared target framework and can select a single web application one folder below a solution root. Conventional framework paths are adjusted for that command. Custom commands, inherited/conditional target frameworks, and ambiguous or multi-target projects need explicit configuration. Detection is logged and does not rewrite saved profiles.
+- **Only publish / Never publish**: Optional paths or patterns, one per line, for example `*.map` or `appsettings.Development.json`.
 
-Exclude patterns are relative to the build output and remote deployment root. A
-literal folder such as `media` or `assets/` excludes its contents too. Excluded
+Names are unique. Saving a project under a name that another project uses is refused. A project or connection with deployment history cannot be deleted, because rollback needs that history.
+
+Patterns are relative to the build output and remote deployment root. A
+literal folder such as `media` or `assets/` under **Never publish** excludes its contents too. Excluded
 paths are kept on the server during deployment.
 
 Choose a backup mode when starting a deployment:
 
-- **Backup everything** (default) copies all remote files, including excluded paths.
-- **Without backup** creates no local snapshot, keeps other server files, and disables
+- **All files on the server** (default) copies all remote files, including excluded paths.
+- **No backup** creates no local snapshot, keeps other server files, and disables
   rollback. Replacing an existing file requires the FTP server to support
   renaming over that file.
-- **Backup without excluded files** skips paths matched by the project’s exclude
-  patterns. Other files are backed up as usual.
+- **All files, except those the project never publishes** skips the paths matched by
+  those patterns. Other files are backed up as usual.
 
-Use **Projects → project → Deployments → run** for saved build/transfer logs and that run’s file journal. Deployment records are created before building, so build failures also retain a run ID and diagnostics. Historical text logs are paginated and can be cleared per run or all at once; clearing text logs does not remove deployment records, rollback journals, or backups.
+Select a run in **History** to see its summary, files and log. Deployment records are created before building, so build failures also retain a run ID and diagnostics. Historical text logs are paginated and can be deleted per run or all at once (**Tools → Delete all deployment logs**); deleting text logs does not remove deployment records, rollback journals, or backups.
 
-Manual file operations follow **Connections → connection → Transfers → batch → files**. Activity is a shortcut to this connection-scoped history and the application log. **Clear finished transfer history** removes only terminal entries for the selected connection (or all connections from the overview), preserving queued, running, and conflict-waiting work. Older records without batch IDs remain in recovered groups. File details and journals load on demand in pages of 50.
+Browse, upload, download and delete files on a server in the **Server files** tab (`Ctrl+B`). Deleting there makes no backup. Uploads and downloads appear under **Transfers** at the bottom, grouped by batch, where you also answer what to do if a file already exists. **Clear finished** removes finished entries from that list and keeps queued, running and waiting ones.
 
 For a first .NET deployment, leave include patterns empty to publish the complete output directory, including dependencies, `.deps.json`, `.runtimeconfig.json`, native runtime assets, and generated `web.config`. Include/exclude rules are optional restrictions, not a required list of DLLs.
 
 Directory uploads validate files first, persist queue admission once, emit one queue-update event, and use a bounded number of workers. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployment SHA-256 verification remains unchanged.
 
 ### 3. Running a Deployment
-1. Open **Projects**, choose a project, and click **Deploy** (or **New Deployment** in that project’s history).
-2. Select your configured **Project** and **Target Connection**.
-3. *(Optional)* Check **Enable IIS app_offline.htm handling** if deploying an ASP.NET Core application to IIS to release file locks.
-4. Click **Start Safe Deployment**.
-5. Watch live progress in the **Execution Pipeline** and the streaming **Output Console**.
-6. Failed, cancelled and interrupted deployments offer **Rollback** when a verified snapshot is available. If not, the run says why. Rollback is refused when:
+1. Select a project and a connection, then choose **Review deployment…** (`Ctrl+Shift+D`). Nothing is sent to the server yet.
+2. Check the target, the backup and whether other server files may be deleted.
+3. *(Optional)* For ASP.NET Core on IIS, tick **Take the site offline while files are replaced**.
+4. Choose **Start deployment**.
+5. Follow the steps and the file count in the detail pane, or the output with `Ctrl+J`. The bar at the top shows the running target and **Cancel deployment**.
+6. Failed, cancelled and interrupted deployments offer **Roll back…** when a verified snapshot is available. If not, the run says why. Rollback is refused when:
    - the run changed nothing on the server, for example because the build failed;
    - the connection now points to another host, port, folder or user than the run used;
    - a later run changed the same server folder and was not rolled back itself.
@@ -171,9 +172,12 @@ Directory uploads validate files first, persist queue admission once, emit one q
 Transient staging upload failures (including FTP 426) are checked against the remote SHA-256 before recovery. A complete staging file is accepted; a confirmed missing or mismatched staging file permits up to three upload attempts. If remote verification cannot establish the outcome, deployment stops and reports both errors. Live targets are promoted only after staging verification.
 
 ### 4. Viewing History & Rollback
-Each project’s **Deployments** view contains its execution history:
-- Click any row to expand the journal showing individual files backed up and uploaded.
-- Trigger explicit rollbacks for any failed or interrupted deployments.
+**History** shows the runs of the selected project. Choose above the list to see one connection or all projects instead.
+- **Summary** shows the server, the steps, the backup folder and why a run stopped.
+- **Files** lists every file that was backed up, uploaded or deleted, with its checksum.
+- Failed, cancelled and interrupted runs can be rolled back from the summary.
+
+The history is stored on this PC only.
 
 ---
 
@@ -203,8 +207,11 @@ cd frontend
 # Run frontend in browser dev server (uses mock data)
 npm run dev
 
-# Typecheck TypeScript definitions
-npx tsc --noEmit
+# Check types and Svelte components
+npm run check
+
+# Run the unit tests
+npm test
 
 # Compile production frontend assets
 npm run build
@@ -232,6 +239,7 @@ wails build -debug
 ```
 quickftp/
 ├── app.go                      # Wails Go application bridge & DTO models
+├── menu.go                     # Native menu; its commands are handled in commands.ts
 ├── main.go                     # Desktop window bootstrap & embedded assets
 ├── wails.json                  # Wails configuration
 ├── cmd/
@@ -245,12 +253,16 @@ quickftp/
 │   └── transfer/               # Safe FTP/FTPS engine, staging, checksums, and rollback
 └── frontend/                   # Svelte + TypeScript desktop interface
     ├── src/
-    │   ├── App.svelte          # Main shell & tab router
+    │   ├── App.svelte          # Window, dialogs and messages
     │   ├── lib/
-    │   │   ├── components/     # UI screens (Connections, Projects, Deploy, History)
-    │   │   ├── stores.ts       # Svelte reactive stores
+    │   │   ├── components/     # Panes, tabs and dialogs; Workspace.svelte arranges them
+    │   │   ├── workspace.ts    # Selection, layout and loading
+    │   │   ├── actions.ts      # What the user can do
+    │   │   ├── commands.ts     # Menu commands and keyboard shortcuts
+    │   │   ├── events.ts       # Backend events
+    │   │   ├── stores.ts       # Data from the backend
     │   │   ├── types.ts        # Frontend DTO contracts
-    │   │   └── wailsjs.ts      # Wails bridge & event listener wrappers
+    │   │   └── wailsjs.ts      # Wails bridge
     │   └── styles/             # Desktop theme CSS
     └── wailsjs/                # Auto-generated Wails Go bindings
 ```
@@ -264,12 +276,11 @@ MIT
 
 ### Export and import data
 
-In **Settings → Export & Import Data**, choose **Export Data** to save a versioned
+Choose **File → Export all data** to save a versioned
 QuickFTP JSON backup containing all saved connections, projects (including build
-commands and artifact rules), and configuration. Save settings before exporting
-if you have edited preferences.
+commands and artifact rules), and configuration.
 
-Choose **Import Data**, confirm, and select a backup to restore it. Profiles are
+Choose **File → Import all data**, confirm, and select a backup to restore it. Profiles are
 merged by name: existing connections and projects keep their IDs, history and
 credentials; matching names are skipped. Saved configuration is replaced and
 applied immediately. Invalid or unsupported backups are rejected before changes;
@@ -283,9 +294,8 @@ local paths, collision policies and build commands before deploying; importing
 does not execute commands or contact FTP servers. The JSON includes server names,
 usernames and paths, so keep it private.
 
-To move just one profile, use **Export project** in the project’s actions menu
-or the download icon beside a connection. Use **Import project** on the Projects
-page or **Import connection** on the Connections page. These JSON files contain
+To move just one profile, use **Import** and **Export** in the **Project** or
+**Connection** menu. These JSON files contain
 only the selected profile. Import keeps an existing profile with the same name.
 Enter the password for a newly imported connection and review paths and build
 commands on a newly imported project.

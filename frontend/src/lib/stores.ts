@@ -1,6 +1,5 @@
 import { derived, get, writable } from 'svelte/store';
 import type {
-  Page,
   ConnectionDTO,
   ProjectDTO,
   DeploymentDTO,
@@ -8,24 +7,17 @@ import type {
   DeployLog,
 } from './types';
 
-// Navigation
-export const currentPage = writable<Page>('dashboard');
-export const selectedProjectName = writable<string>('');
-export const selectedConnectionName = writable<string>('');
-export const newProjectRequested = writable<boolean>(false);
-
 // Data stores
 export const connections = writable<ConnectionDTO[]>([]);
 export const projects = writable<ProjectDTO[]>([]);
 export const deploymentHistory = writable<DeploymentDTO[]>([]);
+/** The newest run of every project on every connection. */
+export const latestDeployments = writable<DeploymentDTO[]>([]);
 export const pendingDeployments = writable<DeploymentDTO[]>([]);
 export const transfers = writable<import('./types').TransferDTO[]>([]);
 export const activityLogs = writable<
   { timestamp: string; level: string; category: string; message: string }[]
 >([]);
-export const activityTab = writable<'Deployments' | 'Transfers' | 'Logs'>(
-  'Deployments'
-);
 export const manualTransfers = derived(transfers, (items) =>
   items.filter((item) => item.direction !== 'Deployment upload')
 );
@@ -57,11 +49,6 @@ export const transferSummary = derived(manualTransfers, (items) => {
     attentionBatches: attentionBatches.size,
   };
 });
-export const deploymentProjectId = writable<number | null>(null);
-export const activityConnectionId = writable<number | null>(null);
-export const requestedDeploymentId = writable<number | null>(null);
-export const remotePathByConnection = writable<Record<number, string>>({});
-
 // Deploy state
 export const deployLogs = writable<DeployLog[]>([]);
 export const deployPhase = writable<string>('');
@@ -69,6 +56,7 @@ export const deployStatus = writable<
   'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
 >('idle');
 export const activeDeploymentId = writable<number | null>(null);
+export const rollingBackId = writable<number | null>(null);
 
 // Toast notifications
 let toastCounter = 0;
@@ -95,8 +83,6 @@ export function beginDeploymentAttempt(
 ) {
   const project = get(projects).find((p) => p.name === projectName);
   const connection = get(connections).find((c) => c.name === connectionName);
-  selectedProjectName.set(projectName);
-  selectedConnectionName.set(connectionName);
   deployLogs.set([]);
   deployPhase.set('build');
   activeDeploymentId.set(0);
@@ -110,6 +96,7 @@ export function beginDeploymentAttempt(
     connectionId: connection?.id ?? 0,
     connectionName,
     connectionHost: connection?.host,
+    connectionPort: connection?.port,
     remoteRoot: connection?.remoteRoot,
     status: 'running',
     currentPhase: 'build',

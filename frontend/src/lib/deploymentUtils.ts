@@ -1,4 +1,9 @@
-import type { DeploymentDTO, DeploymentExecutionStatus } from './types';
+import type {
+  DeploymentDTO,
+  DeploymentFileDTO,
+  DeploymentExecutionStatus,
+  Question,
+} from './types';
 import type { IconName } from './icons';
 
 export interface PipelineStage {
@@ -11,53 +16,59 @@ export interface PipelineStage {
 export const DEPLOYMENT_STAGES: PipelineStage[] = [
   {
     key: 'build',
-    label: 'Build & Package',
+    label: 'Build',
     description: 'Compile source and assemble deployable artifacts',
   },
   {
     key: 'planning',
-    label: 'Plan & Checksum',
-    description: 'Calculate local SHA-256 digests and validate safe relative paths',
+    label: 'Check build files',
+    description:
+      'Calculate local SHA-256 digests and validate safe relative paths',
   },
   {
     key: 'discover',
-    label: 'Remote Discovery',
+    label: 'Read server files',
     description: 'Inspect existing remote directory tree before making changes',
   },
   {
     key: 'backup',
-    label: 'Remote Snapshot Backup',
-    description: 'Download existing remote files to local deployment backup directory',
+    label: 'Back up server files',
+    description:
+      'Download existing remote files to local deployment backup directory',
   },
   {
     key: 'verify_backup',
-    label: 'Verify Backup Integrity',
-    description: 'Compare file sizes with the server listing and record SHA-256 checksums',
+    label: 'Check backup',
+    description:
+      'Compare file sizes with the server listing and record SHA-256 checksums',
   },
   {
     key: 'iis_offline',
-    label: 'IIS Maintenance Mode',
-    description: 'Quiesce ASP.NET Core host using app_offline.htm to unlock locked DLLs',
+    label: 'Take site offline',
+    description:
+      'Quiesce ASP.NET Core host using app_offline.htm to unlock locked DLLs',
   },
   {
     key: 'upload',
-    label: 'Upload & Stage',
+    label: 'Upload',
     description: 'Upload files to temporary staging names (.quickftp-<id>.tmp)',
   },
   {
     key: 'verify_upload',
-    label: 'Verify & Promote',
-    description: 'Put each file in place, then read it back and compare its SHA-256',
+    label: 'Replace and check',
+    description:
+      'Put each file in place, then read it back and compare its SHA-256',
   },
   {
     key: 'delete',
-    label: 'Delete Extra Files',
-    description: 'Delete server files that are not in this build. Only runs when requested',
+    label: 'Delete extra files',
+    description:
+      'Delete server files that are not in this build. Only runs when requested',
     isDestructive: true,
   },
   {
     key: 'complete',
-    label: 'Finalize Deployment',
+    label: 'Save result',
     description: 'Save the result of the run',
   },
 ];
@@ -172,7 +183,7 @@ export function resolveDeploymentStatus(
       badgeClass: 'badge-success',
       icon: 'success',
       spin: false,
-      desc: 'All artifacts uploaded and verified successfully',
+      desc: 'Every uploaded file was read back from the server and matched',
     };
   }
 
@@ -209,6 +220,21 @@ export function skippedStages(d: DeploymentDTO): Set<string> {
     (!d.backupMode && d.status === 'completed' && !d.backupDir);
   if (withoutBackup) return new Set(['backup', 'verify_backup', 'delete']);
   return new Set(d.backupMode && !d.deleteExtra ? ['delete'] : []);
+}
+
+/**
+ * The journal has one entry for every state of a file. Only the last one says
+ * what became of it.
+ */
+export function latestStates(
+  entries: DeploymentFileDTO[]
+): DeploymentFileDTO[] {
+  const latest = new Map<string, DeploymentFileDTO>();
+  for (const entry of entries) {
+    const key = `${entry.stage}:${entry.relativePath}`;
+    if ((latest.get(key)?.id ?? -1) < entry.id) latest.set(key, entry);
+  }
+  return [...latest.values()];
 }
 
 /**
@@ -253,7 +279,11 @@ export function resolveStageState(
     return 'pending';
   }
 
-  if (overallStatus === 'interrupted' || overallStatus === 'failed' || overallStatus === 'cancelled') {
+  if (
+    overallStatus === 'interrupted' ||
+    overallStatus === 'failed' ||
+    overallStatus === 'cancelled'
+  ) {
     if (currentIdx >= 0 && targetIdx < currentIdx) return 'completed';
     if (stageKey === currentPhase) {
       return overallStatus === 'cancelled' ? 'cancelled' : 'failed';
@@ -335,23 +365,37 @@ export function formatChecksum(sha: string): string {
  * The question to ask before a rollback. It always names the server, because the
  * backend checks the answer for older runs that did not record it.
  */
-export function rollbackQuestion(d: DeploymentDTO): string {
-  const where = `${d.connectionHost || 'unknown host'}, folder ${d.remoteRoot || '/'}`;
-  return [
-    `Roll back deployment #${d.id}?`,
-    `Server: ${where}`,
-    d.targetRecorded
-      ? 'The files from before this run are restored from the local backup, and files the run added are removed.'
-      : 'This run is from an older version that did not record its server. Continue only if you are sure it went to the server above.',
-  ].join('\n\n');
+export function rollbackQuestion(d: DeploymentDTO): Question {
+  return {
+    title: `Roll back deployment #${d.id}?`,
+    lines: [
+      `Server: ${d.connectionHost || 'unknown host'}, folder ${d.remoteRoot || '/'}`,
+      d.targetRecorded
+        ? 'The files from before this run are restored from the local backup, and files the run added are removed.'
+        : 'This run is from an older version that did not record its server. Continue only if you are sure it went to the server above.',
+    ],
+    action: 'Roll back',
+    danger: true,
+  };
 }
 
 /** The question to ask before settling an interrupted run without a rollback. */
-export function closeRunQuestion(d: DeploymentDTO): string {
+export function closeRunQuestion(d: DeploymentDTO): Question {
   if (!d.changedServer)
-    return `Close deployment #${d.id}?\n\nIt changed nothing on the server.`;
-  const later = d.canRollBack
-    ? 'You can still roll it back from the deployment history.'
-    : 'Check the site, or deploy again to bring it to a known state.';
-  return `Close deployment #${d.id} without rolling back?\n\nThe server may hold a mix of old and new files. ${later}`;
+    return {
+      title: `Close deployment #${d.id}?`,
+      lines: ['It changed nothing on the server.'],
+      action: 'Close run',
+    };
+  return {
+    title: `Close deployment #${d.id} without rolling back?`,
+    lines: [
+      'The server may hold a mix of old and new files.',
+      d.canRollBack
+        ? 'You can still roll it back later from History.'
+        : 'Check the site, or deploy again to bring it to a known state.',
+    ],
+    action: 'Close without rollback',
+    danger: true,
+  };
 }

@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node src/lib/selection.test.mjs && node src/lib/deploymentUtils.test.mjs && node src/lib/deploymentSelection.test.mjs && node src/lib/activityGroups.test.mjs && node src/lib/projectHistory.test.mjs",
+    "test": "node src/lib/selection.test.mjs && node src/lib/deploymentUtils.test.mjs && node src/lib/deploymentSelection.test.mjs && node src/lib/activityGroups.test.mjs && node src/lib/projectHistory.test.mjs && node src/lib/selectionScope.test.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
     "format": "prettier --write ."
   },
   "devDependencies": {
@@ -15,7 +16,7 @@
     "prettier": "^3.9.10",
     "prettier-plugin-svelte": "^3.5.2",
     "svelte": "^5.63.0",
-    "svelte-check": "^3.6.0",
+    "svelte-check": "^4.8.2",
     "tslib": "^2.6.0",
     "typescript": "^5.4.0",
     "vite": "^8.4.6"

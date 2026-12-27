@@ -52,6 +52,7 @@ let mockSettings = { backupDir: 'C:\\Users\\Public\\QuickFTP\\backups' };
 const mockConnections: ConnectionDTO[] = [
   {
     id: 1,
+    environment: 'prod',
     name: 'Production Server',
     host: 'ftp.example.com',
     port: 21,
@@ -64,6 +65,7 @@ const mockConnections: ConnectionDTO[] = [
   },
   {
     id: 2,
+    environment: 'test',
     name: 'Staging Server',
     host: 'staging.example.com',
     port: 2121,
@@ -76,6 +78,7 @@ const mockConnections: ConnectionDTO[] = [
   },
   {
     id: 3,
+    environment: 'dev',
     name: 'Dev Environment',
     host: '192.168.1.50',
     port: 21,
@@ -474,7 +477,7 @@ export async function testConnection(dto: ConnectionDTO): Promise<void> {
   await delay(1500);
   // Mock: randomly succeed or fail for realism
   if (Math.random() > 0.3) return;
-  throw new Error('Mock: Connection refused — verify host and port');
+  throw new Error('Mock: connection refused');
 }
 
 // ============================================================
@@ -556,7 +559,7 @@ async function simulateMockDeployment(
   deployLogs.set([]);
   deployPhase.set('build');
 
-  const phases = ['build', 'backup', 'upload', 'verify', 'done'];
+  const phases = ['build', 'backup', 'upload', 'verify_upload', 'complete'];
   const logLines = [
     { stream: 'stdout', line: `[deploy] Starting deployment #${deployId}` },
     {
@@ -707,6 +710,26 @@ export async function getDeploymentHistory(
   }
   await delay(200);
   return [...mockDeployments].slice(0, limit);
+}
+
+export async function getLatestDeployments(): Promise<DeploymentDTO[]> {
+  if (isWails) return await window.go.main.App.GetLatestDeployments();
+  const latest = new Map<string, DeploymentDTO>();
+  for (const run of [...mockDeployments].sort((a, b) => a.id - b.id))
+    latest.set(`${run.projectId}:${run.connectionId}`, run);
+  return [...latest.values()].sort((a, b) => b.id - a.id);
+}
+
+export async function openBackupFolder(id: number): Promise<void> {
+  if (!isWails)
+    throw new Error('Opening folders requires the QuickFTP desktop app');
+  return await window.go.main.App.OpenBackupFolder(id);
+}
+
+export function setWindowTitle(title: string) {
+  if (isWails && window.runtime?.WindowSetTitle)
+    window.runtime.WindowSetTitle(title);
+  else document.title = title;
 }
 
 export async function getDeployment(id: number): Promise<DeploymentDTO | null> {
