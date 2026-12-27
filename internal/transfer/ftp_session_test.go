@@ -215,3 +215,48 @@ func TestFTPSocketHonorsExplicitDeadline(t *testing.T) {
 		t.Fatalf("explicit deadline was ignored: %v", err)
 	}
 }
+
+func TestFTPRefusedLoginIsNotRepeated(t *testing.T) {
+	for reply, want := range map[string]int{"530 Login incorrect": 1, "421 Too many connections": 3} {
+		t.Run(reply, func(t *testing.T) {
+			t.Parallel()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			logins := make(chan struct{}, 10)
+			go func() {
+				for {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer conn.Close()
+						fmt.Fprint(conn, "220 ready\r\n")
+						lines := bufio.NewScanner(conn)
+						for lines.Scan() {
+							switch {
+							case strings.HasPrefix(lines.Text(), "USER"):
+								fmt.Fprint(conn, "331 password\r\n")
+							case strings.HasPrefix(lines.Text(), "PASS"):
+								logins <- struct{}{}
+								fmt.Fprint(conn, reply+"\r\n")
+							default:
+								fmt.Fprint(conn, "221 bye\r\n")
+							}
+						}
+					}()
+				}
+			}()
+			client := &FTPClient{Config: FTPConfig{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Protocol: storage.ProtocolFTP, Username: "u", Password: "p"}}
+			if err := client.Test(context.Background()); err == nil {
+				t.Fatal("login succeeded")
+			}
+			if len(logins) != want {
+				t.Fatalf("password sent %d times, want %d", len(logins), want)
+			}
+		})
+	}
+}
