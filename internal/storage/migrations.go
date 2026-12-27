@@ -102,6 +102,15 @@ var migrations = []string{
 	);
 	CREATE INDEX idx_rollbacks_deployment ON rollbacks(deployment_id, id);
 	`,
+
+	// 3: what a connection is used for, and the result of its last login test.
+	// environment is empty until the user chooses one. last_check_result holds the
+	// error, or an empty text if the login worked.
+	`
+	ALTER TABLE connections ADD COLUMN environment TEXT NOT NULL DEFAULT '' CHECK(environment IN ('', 'dev', 'test', 'prod'));
+	ALTER TABLE connections ADD COLUMN last_check_at DATETIME;
+	ALTER TABLE connections ADD COLUMN last_check_result TEXT NOT NULL DEFAULT '';
+	`,
 }
 
 func (db *DB) migrate() error {

@@ -240,3 +240,21 @@ func TestEmptyBackupRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBackupKeepsEnvironmentAndRejectsUnknownOnes(t *testing.T) {
+	a := backupTestApp(t)
+	b := sampleBackup(a)
+	b.Connections[0].Environment = "prod"
+	raw, _ := json.Marshal(b)
+	if _, err := a.importData(raw); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := a.db.GetConnectionByName("server"); err != nil || c.Environment != "prod" {
+		t.Fatalf("environment lost: %+v, %v", c, err)
+	}
+	b.Connections[0].Environment = "live"
+	raw, _ = json.Marshal(b)
+	if _, err := decodeBackup(raw); err == nil {
+		t.Fatal("unknown environment accepted")
+	}
+}

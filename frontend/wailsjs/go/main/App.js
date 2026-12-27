@@ -70,6 +70,10 @@ export function GetDeploymentLogs(arg1, arg2, arg3) {
   return window['go']['main']['App']['GetDeploymentLogs'](arg1, arg2, arg3);
 }
 
+export function GetLatestDeployments() {
+  return window['go']['main']['App']['GetLatestDeployments']();
+}
+
 export function GetPendingDeployments() {
   return window['go']['main']['App']['GetPendingDeployments']();
 }
@@ -100,6 +104,10 @@ export function ImportProfile(arg1) {
 
 export function ListRemoteDirectory(arg1, arg2) {
   return window['go']['main']['App']['ListRemoteDirectory'](arg1, arg2);
+}
+
+export function OpenBackupFolder(arg1) {
+  return window['go']['main']['App']['OpenBackupFolder'](arg1);
 }
 
 export function QueueDownload(arg1, arg2, arg3, arg4) {

@@ -57,8 +57,8 @@ func TestStorageListAndCRUD(t *testing.T) {
 		BuildCommand:  "npm run build",
 		OutputRelPath: "dist",
 	}
-	if err := db.UpsertProject(p1); err != nil {
-		t.Fatalf("UpsertProject failed: %v", err)
+	if err := db.SaveProject(p1); err != nil {
+		t.Fatalf("SaveProject failed: %v", err)
 	}
 
 	projs, err := db.ListProjects()
@@ -84,8 +84,9 @@ func TestStorageListAndCRUD(t *testing.T) {
 	if err := db.UpsertConnection(c1); err != nil {
 		t.Fatalf("UpsertConnection re-add failed: %v", err)
 	}
-	if err := db.UpsertProject(p1); err != nil {
-		t.Fatalf("UpsertProject re-add failed: %v", err)
+	p1.ID = 0
+	if err := db.SaveProject(p1); err != nil {
+		t.Fatalf("SaveProject re-add failed: %v", err)
 	}
 
 	depID, err := db.StartDeployment(p1.ID, c1.ID, "/tmp/backup")

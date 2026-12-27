@@ -19,7 +19,7 @@ func TestBuildFailureHasProjectDeploymentRecordAndLogs(t *testing.T) {
 	}
 	defer db.Close()
 	project := &storage.Project{Name: "p", Type: "angular", LocalPath: t.TempDir(), BuildCommand: "echo build-diagnostic && exit 1", OutputRelPath: "dist"}
-	if err := db.UpsertProject(project); err != nil {
+	if err := db.SaveProject(project); err != nil {
 		t.Fatal(err)
 	}
 	connection := &storage.Connection{Name: "c", Host: "unused.invalid", Port: 21, Protocol: storage.ProtocolFTP, Username: "test", RemoteRoot: "/", CredTargetKey: "test"}

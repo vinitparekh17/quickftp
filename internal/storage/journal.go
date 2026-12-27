@@ -153,6 +153,12 @@ func (db *DB) PendingDeployments() ([]Deployment, error) {
 	return scanDeployments(db.Conn.Query(`SELECT ` + deploymentColumns + ` FROM deployments d WHERE d.status='running' ORDER BY d.id`))
 }
 
+// LatestDeployments returns the newest run of every project on every connection.
+func (db *DB) LatestDeployments() ([]Deployment, error) {
+	return scanDeployments(db.Conn.Query(`SELECT ` + deploymentColumns + ` FROM deployments d
+		WHERE d.id IN (SELECT MAX(id) FROM deployments GROUP BY project_id, connection_id) ORDER BY d.id DESC`))
+}
+
 func (db *DB) GetDeployment(id int64) (*Deployment, error) {
 	d, err := scanDeployment(db.Conn.QueryRow(`SELECT `+deploymentColumns+` FROM deployments d WHERE d.id=?`, id))
 	if err != nil {

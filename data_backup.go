@@ -10,6 +10,7 @@ import (
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"quickftp/internal/creds"
+	"quickftp/internal/storage"
 )
 
 // BackupConnection deliberately has no password or machine-specific credential key.
@@ -21,6 +22,8 @@ type BackupConnection struct {
 	Username   string `json:"username"`
 	RemoteRoot string `json:"remoteRoot"`
 	TLSVerify  bool   `json:"tlsVerify"`
+	// Files from older versions have no environment.
+	Environment string `json:"environment,omitempty"`
 }
 
 // UnmarshalJSON preserves an explicit opt-out and verifies certificates by default.
@@ -49,7 +52,7 @@ type ImportResult struct {
 }
 
 func backupConnection(c ConnectionDTO) BackupConnection {
-	return BackupConnection{c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify}
+	return BackupConnection{c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, c.Environment}
 }
 
 func (a *App) backupData() ([]byte, error) {
@@ -118,7 +121,7 @@ func decodeBackupFormat(raw []byte, format string) (*DataBackup, error) {
 	}
 	names := map[string]bool{}
 	for _, c := range b.Connections {
-		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Host) == "" || strings.TrimSpace(c.Username) == "" || c.Port < 1 || c.Port > 65535 || (c.Protocol != "ftp" && c.Protocol != "ftps_explicit") {
+		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Host) == "" || strings.TrimSpace(c.Username) == "" || c.Port < 1 || c.Port > 65535 || (c.Protocol != "ftp" && c.Protocol != "ftps_explicit") || !storage.ValidEnvironment(c.Environment) {
 			return nil, fmt.Errorf("invalid connection profile")
 		}
 		if names[c.Name] {
@@ -176,7 +179,7 @@ func (a *App) applyBackup(b *DataBackup) (*ImportResult, error) {
 	defer tx.Rollback()
 	result := &ImportResult{}
 	for _, c := range b.Connections {
-		res, e := tx.Exec(`INSERT INTO connections(name,host,port,protocol,username,remote_root,tls_verify,cred_target_key) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, creds.NewTargetKey())
+		res, e := tx.Exec(`INSERT INTO connections(name,host,port,protocol,username,remote_root,tls_verify,cred_target_key,environment) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, creds.NewTargetKey(), c.Environment)
 		if e != nil {
 			return nil, fmt.Errorf("import connection: %w", e)
 		}

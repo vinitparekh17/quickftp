@@ -11,6 +11,9 @@ export namespace main {
 	    remoteRoot: string;
 	    tlsVerify: boolean;
 	    createdAt: string;
+	    environment: string;
+	    lastCheckAt: string;
+	    lastCheckError: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConnectionDTO(source);
@@ -28,6 +31,9 @@ export namespace main {
 	        this.remoteRoot = source["remoteRoot"];
 	        this.tlsVerify = source["tlsVerify"];
 	        this.createdAt = source["createdAt"];
+	        this.environment = source["environment"];
+	        this.lastCheckAt = source["lastCheckAt"];
+	        this.lastCheckError = source["lastCheckError"];
 	    }
 	}
 	export class DeployOptions {
@@ -56,6 +62,7 @@ export namespace main {
 	    connectionId: number;
 	    connectionName: string;
 	    connectionHost: string;
+	    connectionPort: number;
 	    remoteRoot: string;
 	    buildCommand: string;
 	    outputRelPath: string;
@@ -88,6 +95,7 @@ export namespace main {
 	        this.connectionId = source["connectionId"];
 	        this.connectionName = source["connectionName"];
 	        this.connectionHost = source["connectionHost"];
+	        this.connectionPort = source["connectionPort"];
 	        this.remoteRoot = source["remoteRoot"];
 	        this.buildCommand = source["buildCommand"];
 	        this.outputRelPath = source["outputRelPath"];

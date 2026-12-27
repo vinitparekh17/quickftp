@@ -38,6 +38,12 @@ type ConnectionDTO struct {
 	RemoteRoot string `json:"remoteRoot"`
 	TLSVerify  bool   `json:"tlsVerify"`
 	CreatedAt  string `json:"createdAt"`
+	// Environment is dev, test, prod, or empty if the user has not chosen.
+	Environment string `json:"environment"`
+	// LastCheckAt is empty if these server details were never tested. LastCheckError
+	// is empty if that login worked.
+	LastCheckAt    string `json:"lastCheckAt"`
+	LastCheckError string `json:"lastCheckError"`
 }
 
 // ProjectDTO is the frontend-safe representation of a project profile.
@@ -60,6 +66,7 @@ type DeploymentDTO struct {
 	ConnectionID   int64  `json:"connectionId"`
 	ConnectionName string `json:"connectionName"`
 	ConnectionHost string `json:"connectionHost"`
+	ConnectionPort int    `json:"connectionPort"`
 	RemoteRoot     string `json:"remoteRoot"`
 	BuildCommand   string `json:"buildCommand"`
 	OutputRelPath  string `json:"outputRelPath"`
@@ -398,6 +405,7 @@ func (a *App) SaveConnection(dto ConnectionDTO) error {
 		RemoteRoot:    dto.RemoteRoot,
 		TLSVerify:     dto.TLSVerify,
 		CredTargetKey: targetKey,
+		Environment:   dto.Environment,
 	}
 	var saveErr error
 	if dto.ID > 0 {
@@ -409,6 +417,9 @@ func (a *App) SaveConnection(dto ConnectionDTO) error {
 		return fmt.Errorf("save connection: %w", saveErr)
 	}
 	if dto.Password != "" {
+		if err := a.db.ClearCheck(c.ID); err != nil {
+			return err
+		}
 		if err := a.creds.SavePassword(targetKey, dto.Username, dto.Password); err != nil {
 			return fmt.Errorf("save credential: %w", err)
 		}
@@ -476,7 +487,14 @@ func (a *App) TestConnection(dto ConnectionDTO) error {
 	}}
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()
-	return client.Test(ctx)
+	testErr := client.Test(ctx)
+	if dto.ID > 0 && dto.Password == "" {
+		tested := &storage.Connection{ID: dto.ID, Host: dto.Host, Port: dto.Port, Protocol: storage.Protocol(dto.Protocol), Username: dto.Username, TLSVerify: dto.TLSVerify}
+		if err := a.db.RecordCheck(tested, testErr); err != nil {
+			log.Printf("record login test: %v", err)
+		}
+	}
+	return testErr
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +514,7 @@ func (a *App) GetProjects() ([]ProjectDTO, error) {
 	return out, nil
 }
 
-// SaveProject upserts a project profile.
+// SaveProject creates a project profile, or updates it if it has an ID.
 func (a *App) SaveProject(dto ProjectDTO) error {
 	p := &storage.Project{
 		ID:                dto.ID,
@@ -507,7 +525,7 @@ func (a *App) SaveProject(dto ProjectDTO) error {
 		OutputRelPath:     dto.OutputRelPath,
 		ArtifactRulesJSON: dto.ArtifactRulesJSON,
 	}
-	return a.db.UpsertProject(p)
+	return a.db.SaveProject(p)
 }
 
 // DeleteProject removes a project profile by id.
@@ -1018,6 +1036,34 @@ func (a *App) GetDeploymentHistory(limit int) ([]DeploymentDTO, error) {
 	return out, nil
 }
 
+// GetLatestDeployments returns the newest run of every project on every connection.
+func (a *App) GetLatestDeployments() ([]DeploymentDTO, error) {
+	deps, err := a.db.LatestDeployments()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DeploymentDTO, len(deps))
+	for i, d := range deps {
+		out[i] = a.deploymentToDTO(d)
+	}
+	return out, nil
+}
+
+// OpenBackupFolder shows the backup of a run in the file manager.
+func (a *App) OpenBackupFolder(deploymentID int64) error {
+	d, err := a.db.GetDeployment(deploymentID)
+	if err != nil {
+		return err
+	}
+	if d.BackupDir == "" {
+		return fmt.Errorf("this run has no backup")
+	}
+	if info, err := os.Stat(d.BackupDir); err != nil || !info.IsDir() {
+		return fmt.Errorf("the backup folder is missing: %s", d.BackupDir)
+	}
+	return openFolder(d.BackupDir)
+}
+
 // GetDeployment returns a single deployment by ID with its resolved configuration metadata.
 func (a *App) GetDeployment(id int64) (*DeploymentDTO, error) {
 	d, err := a.db.GetDeployment(id)
@@ -1061,7 +1107,15 @@ func (a *App) GetDeploymentFiles(deploymentID int64, stage string) ([]Deployment
 // ---------------------------------------------------------------------------
 
 func connectionToDTO(c storage.Connection) ConnectionDTO {
+	checked := ""
+	if c.LastCheckAt.Valid {
+		checked = c.LastCheckAt.Time.Format(time.RFC3339)
+	}
 	return ConnectionDTO{
+		Environment:    c.Environment,
+		LastCheckAt:    checked,
+		LastCheckError: c.LastCheckResult,
+
 		ID:         c.ID,
 		Name:       c.Name,
 		Host:       c.Host,
@@ -1122,7 +1176,7 @@ func (a *App) deploymentToDTO(d storage.Deployment) DeploymentDTO {
 		var c storage.Connection
 		if err := a.db.Conn.QueryRow(`SELECT name, host, remote_root FROM connections WHERE id=?`, d.ConnectionID).Scan(&c.Name, &c.Host, &c.RemoteRoot); err == nil {
 			dto.ConnectionName = c.Name
-			dto.ConnectionHost = c.Host
+			dto.ConnectionHost, dto.ConnectionPort = c.Host, c.Port
 			dto.RemoteRoot = c.RemoteRoot
 		}
 		if last, err := a.db.LastRollback(d.ID); err == nil && last != nil {
@@ -1131,7 +1185,7 @@ func (a *App) deploymentToDTO(d storage.Deployment) DeploymentDTO {
 	}
 	if d.Target != nil {
 		dto.TargetRecorded = true
-		dto.ConnectionHost, dto.RemoteRoot = d.Target.Host, d.Target.RemoteRoot
+		dto.ConnectionHost, dto.ConnectionPort, dto.RemoteRoot = d.Target.Host, d.Target.Port, d.Target.RemoteRoot
 	}
 	// Older runs always deleted extra files when they had a backup.
 	dto.DeleteExtra = d.BackupDir != ""
