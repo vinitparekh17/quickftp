@@ -2,6 +2,7 @@
 import { tick } from 'svelte';
 import { derived, get, writable, type Writable } from 'svelte/store';
 import { selectDeployment } from './deploymentSelection';
+import { connectionFor } from './projectLinks';
 import { runsInScope, type HistoryScope } from './selectionScope';
 import {
   activeDeployment,
@@ -25,7 +26,8 @@ import {
 
 export type DetailTab = 'summary' | 'files' | 'log' | 'server';
 export type DockTab = 'output' | 'transfers' | 'log';
-export type PaneName = 'projects' | 'connections' | 'history' | 'detail';
+export type PaneName = 'target' | 'history' | 'detail';
+export type PickerName = 'project' | 'connection';
 export type OpenDialog =
   | { kind: 'project'; id: number }
   | { kind: 'connection'; id: number }
@@ -37,6 +39,8 @@ export interface MenuItem {
   disabled?: boolean;
   danger?: boolean;
   separated?: boolean;
+  /** The result shows in the picker, so it stays open. */
+  staysOpen?: boolean;
 }
 
 export const HISTORY_LIMIT = 200;
@@ -50,15 +54,26 @@ function remembered<T>(key: string, initial: T): Writable<T> {
     // Start with the default if the saved value is unreadable.
   }
   const store = writable(value);
-  store.subscribe((next) => localStorage.setItem(key, JSON.stringify(next)));
+  let first = true;
+  let timer = 0;
+  const save = () => {
+    clearTimeout(timer);
+    timer = 0;
+    localStorage.setItem(key, JSON.stringify(value));
+  };
+  // Moving a divider changes a value on every frame, so writing it can wait.
+  store.subscribe((next) => {
+    value = next;
+    if (!first && !timer) timer = window.setTimeout(save, 200);
+    first = false;
+  });
+  window.addEventListener('pagehide', () => timer && save());
   return store;
 }
 
 export const DEFAULT_LAYOUT = {
-  top: 158, // height of Projects and Connections
-  dock: 190,
-  topSplit: 0.5, // share of the width left of the divider
-  mainSplit: 0.36,
+  dock: 200, // height of output and transfers
+  history: 290, // width of History
 };
 
 export const selectedProjectId = remembered<number | null>(
@@ -69,18 +84,27 @@ export const selectedConnectionId = remembered<number | null>(
   'quickftp.connection',
   null
 );
+/** The connection last chosen for each project. */
+const lastConnection = remembered<Record<number, number>>(
+  'quickftp.lastConnection',
+  {}
+);
 /** Zero selects this session's live attempt, before and after it has an ID. */
 export const selectedRunId = writable<number | null>(null);
 export const historyScope = remembered<HistoryScope>(
   'quickftp.historyScope',
   'project'
 );
-export const layout = remembered('quickftp.layout', DEFAULT_LAYOUT);
+export const layout = remembered('quickftp.sizes', DEFAULT_LAYOUT);
 export const dockOpen = remembered('quickftp.dockOpen', false);
 export const dockTab = remembered<DockTab>('quickftp.dockTab', 'output');
 export const detailTab = writable<DetailTab>('summary');
 export const reviewing = writable(false);
-export const maximised = writable(false);
+export const historyOpen = remembered('quickftp.historyOpen', true);
+/** The search field of History is only shown while it is used. */
+export const filteringHistory = writable(false);
+/** A new object each time, so that one opened again quickly starts afresh. */
+export const openPicker = writable<{ what: PickerName } | null>(null);
 export const loadingWorkspace = writable(true);
 export const openDialog = writable<OpenDialog | null>(null);
 export const contextMenu = writable<{
@@ -131,14 +155,47 @@ export async function loadProfiles() {
     const [p, c] = await Promise.all([getProjects(), getConnections()]);
     projects.set(p || []);
     connections.set(c || []);
-    if (!get(selectedProject)) selectedProjectId.set(p?.[0]?.id ?? null);
-    if (!get(selectedConnection)) selectedConnectionId.set(c?.[0]?.id ?? null);
+    // At the start, settle once the newest runs are known as well.
+    if (!get(loadingWorkspace)) settleSelection();
   } catch (error) {
     addToast(
       'error',
       `Could not load projects and connections: ${reason(error)}`
     );
   }
+}
+
+/** Selects the connection that belongs to the selected project. */
+export function followProject() {
+  const project = get(selectedProject);
+  if (!project) return;
+  selectedConnectionId.set(
+    connectionFor(
+      project,
+      get(connections),
+      get(lastConnection)[project.id],
+      get(latestDeployments)
+    )
+  );
+}
+
+/** Replaces a selection that no longer exists. */
+function settleSelection() {
+  if (!get(selectedProject)) {
+    selectedProjectId.set(get(projects)[0]?.id ?? null);
+    followProject();
+  }
+  const project = get(selectedProject);
+  const connection = get(selectedConnection);
+  if (!project) {
+    if (!connection) selectedConnectionId.set(get(connections)[0]?.id ?? null);
+  } else if (
+    !connection ||
+    // An old run may show a server that is no longer linked. That must not
+    // change by itself, except when QuickFTP starts.
+    (get(loadingWorkspace) && !project.connectionIds.includes(connection.id))
+  )
+    followProject();
 }
 
 let runGeneration = 0;
@@ -172,8 +229,10 @@ export async function loadRuns() {
 }
 
 export async function loadWorkspace() {
-  await loadProfiles();
-  await loadRuns();
+  const before = get(selectedProjectId);
+  await Promise.all([loadProfiles(), loadRuns()]);
+  settleSelection();
+  if (get(selectedProjectId) !== before) await loadRuns();
   if (get(selectedRunId) === null) selectNewestRun();
   loadingWorkspace.set(false);
 }
@@ -185,6 +244,7 @@ export function selectNewestRun() {
 export async function selectProject(id: number) {
   if (get(selectedProjectId) === id) return;
   selectedProjectId.set(id);
+  followProject();
   selectNewestRun();
   await loadRuns();
   if (get(selectedProjectId) === id && get(selectedRunId) === null)
@@ -193,6 +253,9 @@ export async function selectProject(id: number) {
 
 export function selectConnection(id: number) {
   selectedConnectionId.set(id);
+  const projectId = get(selectedProjectId);
+  if (projectId !== null)
+    lastConnection.update((all) => ({ ...all, [projectId]: id }));
   const scope = get(historyScope);
   if (scope === 'pair' || scope === 'connection') selectNewestRun();
 }

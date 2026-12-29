@@ -40,6 +40,14 @@ export function securityLabel(
     : 'FTPS, does not check the certificate';
 }
 
+/** The same in few words, for the target bar. */
+export function securityShort(
+  connection: Pick<ConnectionDTO, 'protocol' | 'tlsVerify'>
+): string {
+  if (connection.protocol !== 'ftps_explicit') return 'FTP, not encrypted';
+  return connection.tlsVerify ? 'FTPS' : 'FTPS, certificate not checked';
+}
+
 /** The keys as the menu writes them, such as Ctrl+Shift+D. */
 export function shortcutName(event: {
   key: string;

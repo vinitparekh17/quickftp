@@ -1,6 +1,8 @@
 <script lang="ts" module>
   /** The folder last opened on each connection. */
   const lastFolder = new Map<number, string>();
+  /** The last listing of each folder. It is shown until the server has answered. */
+  const listings = new Map<string, RemoteFileDTO[]>();
 </script>
 
 <script lang="ts">
@@ -9,6 +11,7 @@
   import { formatBytes } from '../deploymentUtils';
   import { getFileIcon } from '../icons';
   import { keyboardSelection, pointerSelection } from '../selection';
+  import { press } from '../press';
   import { addToast } from '../stores';
   import type { ConnectionDTO, RemoteFileDTO } from '../types';
   import {
@@ -35,6 +38,8 @@
   let typed = $state(untrack(() => folder));
   let entries: RemoteFileDTO[] = $state.raw([]);
   let loading = $state(false);
+  /** True if the rows are the current folder, from now or from the last visit. */
+  let known = $state(false);
   let error = $state('');
   let busy = $state(false);
   let search = $state('');
@@ -62,12 +67,24 @@
     visible.filter((entry) => selected.includes(entry.path))
   );
 
+  // An earlier listing may be out of date, so nothing is done with it.
+  const ready = $derived(chosen.length > 0 && !busy && !loading);
+
   let generation = 0;
   onMount(() => void load(0));
   onDestroy(() => generation++);
 
   async function load(wait = 120) {
     const mine = ++generation;
+    const key = [
+      connection.host,
+      connection.username,
+      connection.id,
+      folder,
+    ].join('\n');
+    const last = listings.get(key);
+    known = !!last;
+    entries = last ?? [];
     loading = true;
     error = '';
     selected = [];
@@ -77,8 +94,13 @@
     if (mine !== generation) return;
     try {
       const result = await listRemoteDirectory(connection.id, folder);
-      if (mine === generation) entries = result || [];
+      listings.set(key, result || []);
+      if (mine === generation) {
+        entries = result || [];
+        known = true;
+      }
     } catch (cause: any) {
+      listings.delete(key);
       if (mine !== generation) return;
       entries = [];
       error = cause?.message || String(cause);
@@ -177,7 +199,7 @@
   }
 
   async function download() {
-    if (busy || !chosen.length) return;
+    if (busy || loading || !chosen.length) return;
     busy = true;
     await attempt('Could not download', async () => {
       const result = await downloadSelection(
@@ -229,7 +251,7 @@
   }
 
   async function remove() {
-    if (busy || !chosen.length) return;
+    if (busy || loading || !chosen.length) return;
     const items = chosen.map(({ path, isDir }) => ({ path, isDir }));
     const names = items
       .slice(0, 5)
@@ -267,14 +289,14 @@
     ...(chosen.length === 1 && chosen[0].isDir
       ? [{ label: 'Open', run: () => open(chosen[0].path) }]
       : []),
-    { label: 'Download…', run: download, disabled: !chosen.length || busy },
+    { label: 'Download…', run: download, disabled: !ready },
     { label: 'Upload files…', run: uploadFiles, separated: true },
     { label: 'Upload folder…', run: uploadFolder },
     {
       label: 'Delete from server…',
       shortcut: 'Del',
       run: remove,
-      disabled: !chosen.length || busy,
+      disabled: !ready,
       danger: true,
       separated: true,
     },
@@ -341,22 +363,18 @@
   <button type="button" class="btn" onclick={uploadFolder}
     ><Icon name="folderUp" size={14} />Upload folder…</button
   >
-  <button
-    type="button"
-    class="btn"
-    disabled={!chosen.length || busy}
-    onclick={download}><Icon name="download" size={14} />Download…</button
+  <button type="button" class="btn" disabled={!ready} onclick={download}
+    ><Icon name="download" size={14} />Download…</button
   >
-  <button
-    type="button"
-    class="btn"
-    disabled={!chosen.length || busy}
-    onclick={remove}><Icon name="trash" size={14} />Delete…</button
+  <button type="button" class="btn" disabled={!ready} onclick={remove}
+    ><Icon name="trash" size={14} />Delete…</button
   >
-  <span class="hint push-left"
-    >{chosen.length
-      ? `${chosen.length} selected`
-      : `${visible.length} items`}</span
+  <span class="hint nowrap push-left"
+    >{loading
+      ? 'Reading the folder…'
+      : chosen.length
+        ? `${chosen.length} selected`
+        : `${visible.length} items`}</span
   >
 </div>
 {#if error}
@@ -367,7 +385,7 @@
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
-    class={['scroll table-scroll', { dimmed: loading }]}
+    class={['scroll table-scroll', { loading }]}
     bind:this={list}
     role="group"
     aria-label="Files on {connection.host}, folder {folder}"
@@ -382,11 +400,18 @@
         ></thead
       >
       <tbody>
+        {#if loading && !known}
+          {#each [62, 40, 74, 51, 35, 58] as width}
+            <tr class="skeleton" aria-hidden="true"
+              ><td colspan="3"><span style:width="{width}%"></span></td></tr
+            >
+          {/each}
+        {/if}
         {#each visible as entry, index (entry.path)}
           <tr
             aria-selected={selected.includes(entry.path)}
             class={{ focused: focused === index }}
-            onclick={(event) => choose(index, event)}
+            {...press((event) => choose(index, event))}
             ondblclick={() => entry.isDir && open(entry.path)}
             oncontextmenu={(event) => {
               if (!selected.includes(entry.path)) choose(index, event);
@@ -419,7 +444,7 @@
     {#if !visible.length}
       <p class="empty">
         {loading
-          ? 'Loading…'
+          ? '\u00a0'
           : search
             ? 'No name matches.'
             : 'This folder is empty.'}

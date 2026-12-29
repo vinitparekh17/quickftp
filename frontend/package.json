@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node src/lib/selection.test.mjs && node src/lib/deploymentUtils.test.mjs && node src/lib/deploymentSelection.test.mjs && node src/lib/activityGroups.test.mjs && node src/lib/projectHistory.test.mjs && node src/lib/selectionScope.test.mjs && node src/lib/projectRules.test.mjs",
+    "test": "node src/lib/selection.test.mjs && node src/lib/deploymentUtils.test.mjs && node src/lib/deploymentSelection.test.mjs && node src/lib/activityGroups.test.mjs && node src/lib/projectHistory.test.mjs && node src/lib/selectionScope.test.mjs && node src/lib/projectRules.test.mjs && node src/lib/projectLinks.test.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "format": "prettier --write ."
   },

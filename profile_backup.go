@@ -33,8 +33,7 @@ func (a *App) profileBackup(kind string, id int64) ([]byte, error) {
 		}
 		for _, project := range projects {
 			if project.ID == id {
-				project.ID = 0
-				backup.Projects = []ProjectDTO{project}
+				backup.Projects = []BackupProject{backupProject(project)}
 				break
 			}
 		}

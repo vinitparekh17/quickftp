@@ -102,6 +102,10 @@ export function ImportProfile(arg1) {
   return window['go']['main']['App']['ImportProfile'](arg1);
 }
 
+export function LinkConnection(arg1, arg2, arg3) {
+  return window['go']['main']['App']['LinkConnection'](arg1, arg2, arg3);
+}
+
 export function ListRemoteDirectory(arg1, arg2) {
   return window['go']['main']['App']['ListRemoteDirectory'](arg1, arg2);
 }

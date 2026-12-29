@@ -54,6 +54,8 @@ export function ImportData():Promise<main.ImportResult>;
 
 export function ImportProfile(arg1:string):Promise<main.ImportResult>;
 
+export function LinkConnection(arg1:number,arg2:number,arg3:boolean):Promise<void>;
+
 export function ListRemoteDirectory(arg1:number,arg2:string):Promise<Array<transfer.RemoteFile>>;
 
 export function OpenBackupFolder(arg1:number):Promise<void>;

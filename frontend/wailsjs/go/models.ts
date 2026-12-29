@@ -198,6 +198,7 @@ export namespace main {
 	    buildCommand: string;
 	    outputRelPath: string;
 	    artifactRulesJson: string;
+	    connectionIds: number[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ProjectDTO(source);
@@ -212,6 +213,7 @@ export namespace main {
 	        this.buildCommand = source["buildCommand"];
 	        this.outputRelPath = source["outputRelPath"];
 	        this.artifactRulesJson = source["artifactRulesJson"];
+	        this.connectionIds = source["connectionIds"];
 	    }
 	}
 	export class RemoteDeleteItem {

@@ -100,6 +100,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'ng build --configuration production',
     outputRelPath: 'dist/customer-portal',
     artifactRulesJson: '',
+    connectionIds: [1, 2],
   },
   {
     id: 2,
@@ -109,6 +110,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'dotnet publish -c Release',
     outputRelPath: 'bin/Release/net8.0/publish',
     artifactRulesJson: '{"exclude": ["appsettings.Development.json"]}',
+    connectionIds: [1, 3],
   },
   {
     id: 3,
@@ -118,6 +120,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'npm run build',
     outputRelPath: 'dist/marketing',
     artifactRulesJson: '',
+    connectionIds: [2],
   },
 ];
 
@@ -504,6 +507,26 @@ export async function saveProject(dto: ProjectDTO): Promise<void> {
     const idx = mockProjects.findIndex((p) => p.id === dto.id);
     if (idx >= 0) mockProjects[idx] = { ...dto };
   }
+}
+
+/** Adds or removes a connection a project is published to. */
+export async function linkConnection(
+  projectId: number,
+  connectionId: number,
+  linked: boolean
+): Promise<void> {
+  if (isWails)
+    return await window.go.main.App.LinkConnection(
+      projectId,
+      connectionId,
+      linked
+    );
+  const project = mockProjects.find((p) => p.id === projectId);
+  if (!project) return;
+  project.connectionIds = project.connectionIds.filter(
+    (id) => id !== connectionId
+  );
+  if (linked) project.connectionIds.push(connectionId);
 }
 
 export async function deleteProject(id: number): Promise<void> {

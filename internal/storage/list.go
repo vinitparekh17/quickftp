@@ -54,7 +54,30 @@ func (db *DB) ListProjects() ([]Project, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, db.addLinks(out)
+}
+
+func (db *DB) addLinks(projects []Project) error {
+	rows, err := db.Conn.Query(`SELECT project_id, connection_id FROM project_connections`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	links := map[int64][]int64{}
+	for rows.Next() {
+		var project, connection int64
+		if err := rows.Scan(&project, &connection); err != nil {
+			return err
+		}
+		links[project] = append(links[project], connection)
+	}
+	for i := range projects {
+		projects[i].ConnectionIDs = links[projects[i].ID]
+	}
+	return rows.Err()
 }
 
 // DeleteProject removes a project profile by id.

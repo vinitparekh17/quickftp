@@ -26,6 +26,8 @@ export interface ProjectDTO {
   buildCommand: string;
   outputRelPath: string;
   artifactRulesJson: string;
+  /** Changed with linkConnection; saveProject ignores them. */
+  connectionIds: number[];
 }
 
 export interface DeploymentDTO {

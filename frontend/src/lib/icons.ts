@@ -47,7 +47,9 @@ export type IconName =
   | 'deploy'
   | 'transfer'
   | 'maximize'
-  | 'minimize';
+  | 'minimize'
+  | 'more'
+  | 'panel';
 
 /**
  * Returns a semantic icon name based on file extension and directory status.

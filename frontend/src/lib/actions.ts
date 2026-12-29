@@ -20,6 +20,7 @@ import {
   deleteProject,
   exportData,
   importData,
+  linkConnection,
   openBackupFolder,
   rollbackDeployment,
   testConnection,
@@ -28,9 +29,11 @@ import {
   ask,
   detailTab,
   focusPane,
+  followProject,
   loadProfiles,
   loadRuns,
   openDialog,
+  openPicker,
   reviewing,
   selectConnection,
   selectedConnection,
@@ -39,6 +42,7 @@ import {
   selectedProjectId,
   selectProject,
   type MenuItem,
+  type PickerName,
 } from './workspace';
 
 export const testingId = writable<number | null>(null);
@@ -62,6 +66,41 @@ export const editProject = (id: number) =>
   openDialog.set({ kind: 'project', id });
 export const editConnection = (id: number) =>
   openDialog.set({ kind: 'connection', id });
+
+/** Opens the list of projects or connections in the target bar. */
+export function choose(what: PickerName) {
+  // The bar belongs to the running deployment until that has finished.
+  if (get(deployStatus) === 'running')
+    return addToast(
+      'info',
+      'You can choose another target when the deployment has finished.'
+    );
+  openPicker.update((open) => (open?.what === what ? null : { what }));
+}
+
+/** Chooses a connection and links it to the project if it is not linked yet. */
+export async function useConnection(connection: ConnectionDTO) {
+  const project = get(selectedProject);
+  selectConnection(connection.id);
+  if (!project || project.connectionIds.includes(connection.id)) return;
+  await attempt('Could not link the connection', () =>
+    linkConnection(project.id, connection.id, true)
+  );
+  await loadProfiles();
+}
+
+export async function unlink(project: ProjectDTO, connection: ConnectionDTO) {
+  const done = await attempt('Could not remove the link', () =>
+    linkConnection(project.id, connection.id, false)
+  );
+  if (!done) return;
+  await loadProfiles();
+  if (
+    get(selectedProjectId) === project.id &&
+    get(selectedConnectionId) === connection.id
+  )
+    followProject();
+}
 
 export async function removeProject(project: ProjectDTO) {
   const agreed = await ask({
@@ -114,16 +153,14 @@ export function review(projectId?: number, connectionId?: number) {
   if (connectionId) selectConnection(connectionId);
   if (get(deployStatus) === 'running')
     return addToast('info', 'Wait until the running deployment has finished.');
-  if (!get(selectedProject) || !get(selectedConnection))
-    return addToast('info', 'Select a project and a connection first.');
+  if (!get(selectedProject)) return choose('project');
+  if (!get(selectedConnection)) return choose('connection');
   reviewing.set(true);
   focusPane('detail');
 }
 
-export function browseServer(connectionId?: number) {
-  if (connectionId) selectConnection(connectionId);
-  if (!get(selectedConnection))
-    return addToast('info', 'Select a connection first.');
+export function browseServer() {
+  if (!get(selectedConnection)) return choose('connection');
   reviewing.set(false);
   detailTab.set('server');
   focusPane('detail');
@@ -247,15 +284,26 @@ export function projectMenu(project: ProjectDTO): MenuItem[] {
 }
 
 export function connectionMenu(connection: ConnectionDTO): MenuItem[] {
+  const project = get(selectedProject);
   return [
     {
       label: 'Review deployment…',
-      run: () => review(undefined, connection.id),
+      run: () => {
+        void useConnection(connection);
+        review();
+      },
     },
-    { label: 'Browse server files', run: () => browseServer(connection.id) },
+    {
+      label: 'Browse server files',
+      run: () => {
+        void useConnection(connection);
+        browseServer();
+      },
+    },
     {
       label: 'Test login',
       run: () => testLogin(connection),
+      staysOpen: true,
       disabled: get(testingId) !== null,
     },
     {
@@ -268,12 +316,21 @@ export function connectionMenu(connection: ConnectionDTO): MenuItem[] {
       label: 'Export…',
       run: () => exportProfileOf('connection', connection.id),
     },
+    ...(project?.connectionIds.includes(connection.id)
+      ? [
+          {
+            label: `Remove from ${project.name}`,
+            run: () => unlink(project, connection),
+            separated: true,
+          },
+        ]
+      : []),
     {
       label: 'Delete…',
       shortcut: 'Del',
       run: () => removeConnection(connection),
       danger: true,
-      separated: true,
+      separated: !project?.connectionIds.includes(connection.id),
     },
   ];
 }
@@ -305,17 +362,28 @@ export function runMenu(run: DeploymentDTO): MenuItem[] {
   ];
 }
 
-/** Moves the selection to a profile that has just been saved. */
-export async function profileSaved(
-  kind: 'project' | 'connection',
-  name: string
-) {
+/** Selects a project that has just been saved and links it to its connections. */
+export async function projectSaved(name: string, wanted: number[]) {
   await loadProfiles();
-  const saved = (kind === 'project' ? get(projects) : get(connections)).find(
-    (item) => item.name === name
-  );
+  const saved = get(projects).find((item) => item.name === name);
   if (!saved) return;
-  if (kind === 'project') {
-    if (get(selectedProjectId) !== saved.id) await selectProject(saved.id);
-  } else if (get(selectedConnectionId) !== saved.id) selectConnection(saved.id);
+  const changed = [
+    ...wanted.filter((id) => !saved.connectionIds.includes(id)),
+    ...saved.connectionIds.filter((id) => !wanted.includes(id)),
+  ];
+  for (const id of changed)
+    await attempt('Could not change the connections', () =>
+      linkConnection(saved.id, id, wanted.includes(id))
+    );
+  if (changed.length) await loadProfiles();
+  if (get(selectedProjectId) !== saved.id) return void selectProject(saved.id);
+  if (!wanted.includes(get(selectedConnectionId) ?? -1)) followProject();
+}
+
+/** Selects a connection that has just been added. */
+export async function connectionSaved(name: string, forProject: boolean) {
+  await loadProfiles();
+  const saved = get(connections).find((item) => item.name === name);
+  if (!saved || (get(selectedProject) && !forProject)) return;
+  await useConnection(saved);
 }

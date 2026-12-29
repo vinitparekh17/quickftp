@@ -32,11 +32,13 @@
     FolderTree,
     FolderUp,
     History,
+    Ellipsis,
     Info,
     LayoutDashboard,
     Loader,
     Maximize2,
     Minimize2,
+    PanelLeft,
     Pencil,
     Play,
     Plus,
@@ -110,6 +112,8 @@
     transfer: ArrowUpDown,
     maximize: Maximize2,
     minimize: Minimize2,
+    more: Ellipsis,
+    panel: PanelLeft,
   };
 
   const Component = $derived(icons[name] ?? File);

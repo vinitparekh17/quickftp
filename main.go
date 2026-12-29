@@ -22,10 +22,12 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		Menu:          app.menu(),
-		OnStartup:     app.startup,
-		OnShutdown:    app.shutdown,
-		OnBeforeClose: app.beforeClose,
+		// The same as --chrome in global.css, so that nothing flashes white at the start.
+		BackgroundColour: options.NewRGB(0xef, 0xec, 0xe5),
+		Menu:             app.menu(),
+		OnStartup:        app.startup,
+		OnShutdown:       app.shutdown,
+		OnBeforeClose:    app.beforeClose,
 		// The frontend reads err.message; Wails would otherwise reject with a bare string.
 		ErrorFormatter: func(err error) any { return map[string]string{"message": err.Error()} },
 		// Two instances would treat each other's running deployment as interrupted.

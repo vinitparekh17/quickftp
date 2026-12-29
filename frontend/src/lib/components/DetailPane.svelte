@@ -1,11 +1,14 @@
 <script lang="ts">
+  import { choose, editConnection, editProject, importAll } from '../actions';
+  import { press } from '../press';
   import { projects, connections } from '../stores';
   import {
     detailTab,
+    historyOpen,
     loadingWorkspace,
-    maximised,
     reviewing,
     selectedConnection,
+    selectedProject,
     selectedRun,
     type DetailTab,
   } from '../workspace';
@@ -27,39 +30,44 @@
 </script>
 
 <section class="pane" data-pane="detail" aria-label="Detail">
-  <header class="pane-header">
-    {#if $reviewing}
-      <h2>Review deployment</h2>
-    {:else}
-      <Tabs
-        label="Detail"
-        {tabs}
-        active={$detailTab}
-        onselect={(id) => ($detailTab = id as DetailTab)}
-        target
-      />
-      {#if $detailTab === 'server'}
-        {#if $selectedConnection}<span class="hint ellipsis pane-title"
-            >{$selectedConnection.name}, {$selectedConnection.host}</span
-          >{/if}
-      {:else if $selectedRun}
-        <span class="pane-title"
-          ><strong
-            >{$selectedRun.id ? `Run #${$selectedRun.id}` : 'New run'}</strong
-          ><StatusText run={$selectedRun} /></span
+  {#if $projects.length || $connections.length}
+    <header class="pane-header">
+      {#if $selectedProject}
+        <button
+          type="button"
+          class="icon-button"
+          aria-label={$historyOpen ? 'Hide history' : 'Show history'}
+          aria-pressed={$historyOpen}
+          title="{$historyOpen ? 'Hide' : 'Show'} history (Ctrl+Shift+H)"
+          {...press(() => ($historyOpen = !$historyOpen))}
+          ><Icon name="panel" size={15} /></button
         >
       {/if}
-    {/if}
-    <button
-      type="button"
-      class="icon-button push-left"
-      aria-label={$maximised ? 'Restore the panes' : 'Maximise detail'}
-      aria-pressed={$maximised}
-      title="{$maximised ? 'Restore' : 'Maximise'} (Ctrl+Shift+M)"
-      onclick={() => ($maximised = !$maximised)}
-      ><Icon name={$maximised ? 'minimize' : 'maximize'} size={14} /></button
-    >
-  </header>
+      {#if $reviewing}
+        <h2>Review deployment</h2>
+      {:else}
+        <Tabs
+          label="Detail"
+          {tabs}
+          active={$detailTab}
+          onselect={(id) => ($detailTab = id as DetailTab)}
+          target
+        />
+        {#if $detailTab === 'server'}
+          {#if $selectedConnection}<span
+              class="hint ellipsis pane-title push-left"
+              >{$selectedConnection.name}, {$selectedConnection.host}</span
+            >{/if}
+        {:else if $selectedRun}
+          <span class="pane-title push-left"
+            ><strong
+              >{$selectedRun.id ? `Run #${$selectedRun.id}` : 'New run'}</strong
+            ><StatusText run={$selectedRun} /></span
+          >
+        {/if}
+      {/if}
+    </header>
+  {/if}
   <div class="pane-body" role={$reviewing ? undefined : 'tabpanel'}>
     {#if $reviewing}
       <ReviewPane />
@@ -69,7 +77,14 @@
           <ServerFiles connection={$selectedConnection} />
         {/key}
       {:else}
-        <div class="empty">Select a connection to see its files.</div>
+        <div class="empty">
+          <p>Choose a connection to see its files.</p>
+          <button
+            type="button"
+            class="btn"
+            {...press(() => choose('connection'))}>Choose a connection…</button
+          >
+        </div>
       {/if}
     {:else if $selectedRun}
       {#if $detailTab === 'files'}
@@ -79,23 +94,68 @@
       {:else}
         <RunSummary run={$selectedRun} />
       {/if}
+    {:else if $loadingWorkspace}
+      <div class="empty late">Loading…</div>
+    {:else if !$projects.length || !$connections.length}
+      <div class="empty">
+        <ol class="first-steps">
+          <li class={{ done: $projects.length > 0 }}>
+            <span
+              ><strong>Add a project</strong>The folder on this PC that is
+              built.</span
+            >{#if $projects.length}<Icon
+                name="check"
+                size={16}
+                title="Done"
+              />{:else}<button
+                type="button"
+                class="btn btn-primary"
+                onclick={() => editProject(0)}>Add project…</button
+              >{/if}
+          </li>
+          <li class={{ done: $connections.length > 0 }}>
+            <span
+              ><strong>Add a connection</strong>The server it is published to.</span
+            >{#if $connections.length}<Icon
+                name="check"
+                size={16}
+                title="Done"
+              />{:else}<button
+                type="button"
+                class={['btn', { 'btn-primary': $projects.length }]}
+                onclick={() => editConnection(0)}>Add connection…</button
+              >{/if}
+          </li>
+          <li>
+            <span
+              ><strong>Review and deploy</strong>You see the target and every
+              option before anything is sent.</span
+            >
+          </li>
+        </ol>
+        <p>
+          <button type="button" class="link" onclick={importAll}
+            >Or import data from another PC…</button
+          >
+        </p>
+      </div>
+    {:else if !$selectedConnection}
+      <div class="empty">
+        <p>
+          {$selectedProject?.name ?? 'This project'} has no connection yet. Choose
+          the server it is published to.
+        </p>
+        <button
+          type="button"
+          class="btn btn-primary"
+          {...press(() => choose('connection'))}>Choose a connection…</button
+        >
+      </div>
     {:else}
       <div class="empty">
-        {#if $loadingWorkspace}
-          Loading…
-        {:else if !$projects.length || !$connections.length}
-          <ol class="first-steps">
-            <li class={{ done: $projects.length > 0 }}>
-              Add a project: the folder on this PC that is built.
-            </li>
-            <li class={{ done: $connections.length > 0 }}>
-              Add a connection: the server it is published to.
-            </li>
-            <li>Choose "Review deployment…" to check the target and start.</li>
-          </ol>
-        {:else}
-          Select a run in History, or choose "Review deployment…" for a new one.
-        {/if}
+        <p>
+          Nothing selected. Choose a run in History, or review a new deployment.
+        </p>
       </div>
     {/if}
   </div>

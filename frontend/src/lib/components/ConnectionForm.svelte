@@ -1,17 +1,18 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { profileSaved } from '../actions';
+  import { connectionSaved } from '../actions';
   import { environmentLabel } from '../selectionScope';
   import { addToast } from '../stores';
   import type { ConnectionDTO } from '../types';
   import { saveConnection, testConnection } from '../wailsjs';
-  import { loadProfiles } from '../workspace';
+  import { loadProfiles, selectedProject } from '../workspace';
   import Dialog from './Dialog.svelte';
 
   let {
     connection,
     onclose,
   }: { connection: ConnectionDTO | null; onclose: () => void } = $props();
+  const id = $props.id();
 
   // A copy, so that a refresh in the background does not undo what was typed.
   const saved = untrack(() => connection);
@@ -24,6 +25,10 @@
   let password = $state('');
   let remoteRoot = $state(saved?.remoteRoot ?? '/');
   let tlsVerify = $state(saved?.tlsVerify ?? true);
+
+  /** A new connection usually belongs to the project that is open. */
+  const project = untrack(() => (connection ? null : $selectedProject));
+  let forProject = $state(true);
 
   let busy = $state<'' | 'testing' | 'saving'>('');
   let error = $state('');
@@ -103,7 +108,8 @@
       const next = values();
       await saveConnection(next);
       addToast('success', `Connection "${next.name}" saved`);
-      await profileSaved('connection', next.name);
+      if (saved) await loadProfiles();
+      else await connectionSaved(next.name, forProject);
       onclose();
     } catch (cause: any) {
       error = cause?.message || String(cause);
@@ -118,7 +124,7 @@
   busy={busy === 'saving'}
   {onclose}
 >
-  <form id="connection-form" onsubmit={save} oninput={() => (tested = false)}>
+  <form id="{id}-form" onsubmit={save} oninput={() => (tested = false)}>
     {#if error}<p class="notice notice-error" role="alert">{error}</p>{/if}
     {#if tested}<p class="notice notice-success" role="status">
         Login works. The folder and write access were not checked.
@@ -201,6 +207,13 @@
         ></label
       >
     {/if}
+    {#if project}
+      <label class="check"
+        ><input type="checkbox" bind:checked={forProject} /><span
+          >Publish {project.name} to this connection</span
+        ></label
+      >
+    {/if}
   </form>
   {#snippet footer()}
     <button type="button" class="btn push" disabled={!!busy} onclick={test}
@@ -214,7 +227,7 @@
     >
     <button
       type="submit"
-      form="connection-form"
+      form="{id}-form"
       class="btn btn-primary"
       disabled={!!busy}>{busy === 'saving' ? 'Saving…' : 'Save'}</button
     >

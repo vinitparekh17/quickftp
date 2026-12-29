@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { press } from '../press';
+
   interface Props {
     label: string;
     tabs: { id: string; label: string; disabled?: boolean }[];
@@ -9,6 +12,14 @@
   }
   let { label, tabs, active, onselect, target = false }: Props = $props();
   let element: HTMLDivElement;
+  // The line under the open tab glides to the next one.
+  let line = $state({ x: 0, width: 0 });
+  $effect(() => {
+    void tabs;
+    const tab = element.querySelector<HTMLElement>(`[data-tab="${active}"]`);
+    const from = untrack(() => line.x);
+    line = { x: tab?.offsetLeft ?? from, width: tab?.offsetWidth ?? 0 };
+  });
   // One tab must stay reachable even if none is open.
   const reachable = $derived(
     tabs.some((tab) => tab.id === active && !tab.disabled)
@@ -45,7 +56,11 @@
       tabindex={tab.id === reachable ? 0 : -1}
       aria-selected={tab.id === active}
       disabled={tab.disabled}
-      onclick={() => onselect(tab.id)}>{tab.label}</button
+      {...press(() => onselect(tab.id))}>{tab.label}</button
     >
   {/each}
+  <span
+    class="tab-line"
+    style:transform="translateX({line.x}px) scaleX({line.width})"
+  ></span>
 </div>

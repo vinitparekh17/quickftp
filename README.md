@@ -113,9 +113,11 @@ build/bin/QuickFTP.exe
 
 ## User Guide
 
-Everything is in one window. The bar at the top always shows what would be deployed where: project, connection, server, folder, environment and encryption. Below it are **Projects** and **Connections**, then **History** and the **Detail** pane. Output, transfers and the application log open at the bottom with `Ctrl+J`.
+Everything is in one window. The bar at the top always shows what would be deployed where: project, connection, environment, server, folder and encryption. Click the project (`Ctrl+1`) to choose another one; its connection comes with it. Click the connection (`Ctrl+2`) to switch, for example, from test to production. Both lists can be searched by typing. Below the bar are **History** and the **Detail** pane. Output, transfers and the application log open at the bottom with `Ctrl+J`, and `Ctrl+Shift+H` shows or hides the history.
 
-The main actions are in the menu, and those for one item are in the menu of its row (right-click or `Shift+F10`). Press `F1` for all keyboard shortcuts. No shortcut starts a deployment or a rollback, and deleting always asks first. Drag the dividers to resize the panes, or move them with the arrow keys; double-click a divider to reset it.
+The main actions are in the menu, and those for one item are in the menu of its row (right-click, `Shift+F10`, or the three dots in the lists of projects and connections). Press `F1` for all keyboard shortcuts. No shortcut starts a deployment or a rollback, and deleting always asks first. Drag the dividers to resize the panes, or move them with the arrow keys; double-click a divider to reset it, or drag it to the edge to hide the pane.
+
+**Which connection belongs to which project:** a project can be linked to several connections, such as development, test and production. Choose them under **Published to** in the project, or simply pick a connection for the open project, which links it. Projects you have already deployed are linked to the connections they were deployed to. A project opens with the connection you used last for it, and never with one it is not linked to. **Remove from …** in the menu of a connection removes the link; the connection and the history stay.
 
 ### 1. Managing Connections
 Choose **Connection → Add connection** (`Ctrl+Shift+N`):
@@ -161,7 +163,7 @@ For a first .NET deployment, leave include patterns empty to publish the complet
 Directory uploads validate files first, persist queue admission once, emit one queue-update event, and use a bounded number of workers. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployment SHA-256 verification remains unchanged.
 
 ### 3. Running a Deployment
-1. Select a project and a connection, then choose **Review deployment…** (`Ctrl+Shift+D`). Nothing is sent to the server yet.
+1. Choose the project, check the connection next to it, then choose **Review deployment…** (`Ctrl+Shift+D`). Nothing is sent to the server yet.
 2. Check the target, the backup and whether other server files may be deleted.
 3. *(Optional)* For ASP.NET Core on IIS, tick **Take the site offline while files are replaced**.
 4. Choose **Start deployment**.
@@ -174,7 +176,7 @@ Directory uploads validate files first, persist queue admission once, emit one q
 Transient staging upload failures (including FTP 426) are checked against the remote SHA-256 before recovery. A complete staging file is accepted; a confirmed missing or mismatched staging file permits up to three upload attempts. If remote verification cannot establish the outcome, deployment stops and reports both errors. Live targets are promoted only after staging verification.
 
 ### 4. Viewing History & Rollback
-**History** shows the runs of the selected project. Choose above the list to see one connection or all projects instead.
+**History** shows the runs of the selected project. Choose above the list to see only this server or all projects instead, and press `Ctrl+F` to search.
 - **Summary** shows the server, the steps, the backup folder and why a run stopped.
 - **Files** lists every file that was backed up, uploaded or deleted, with its checksum.
 - Failed, cancelled and interrupted runs can be rolled back from the summary.
@@ -259,6 +261,7 @@ quickftp/
     │   ├── lib/
     │   │   ├── components/     # Panes, tabs and dialogs; Workspace.svelte arranges them
     │   │   ├── workspace.ts    # Selection, layout and loading
+    │   │   ├── projectLinks.ts # Which connection a project opens with
     │   │   ├── actions.ts      # What the user can do
     │   │   ├── commands.ts     # Menu commands and keyboard shortcuts
     │   │   ├── events.ts       # Backend events
@@ -280,11 +283,12 @@ MIT
 
 Choose **File → Export all data** to save a versioned
 QuickFTP JSON backup containing all saved connections, projects (including build
-commands and artifact rules), and configuration.
+commands, artifact rules and linked connections), and configuration.
 
 Choose **File → Import all data**, confirm, and select a backup to restore it. Profiles are
 merged by name: existing connections and projects keep their IDs, history and
-credentials; matching names are skipped. Saved configuration is replaced and
+credentials; matching names are skipped. A new project is linked to its connections
+only if server, port, user and folder are the same as in the backup. Saved configuration is replaced and
 applied immediately. Invalid or unsupported backups are rejected before changes;
 profile inserts are transactional. Import is blocked during an active deployment.
 Files larger than 10 MiB are rejected.

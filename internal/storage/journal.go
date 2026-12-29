@@ -88,6 +88,8 @@ func (db *DB) StartDeployment(projectID, connectionID int64, backupDir string) (
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return 0, fmt.Errorf("start deployment: project %d or connection %d no longer exists", projectID, connectionID)
 	}
+	// Whatever was deployed together stays together. The run does not depend on it.
+	_ = db.LinkConnection(projectID, connectionID, true)
 	return res.LastInsertId()
 }
 

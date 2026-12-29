@@ -1,6 +1,21 @@
 <script lang="ts">
-  import { activeDeployment, transferSummary } from '../stores';
-  import { dockOpen, dockTab, showDock, type DockTab } from '../workspace';
+  import { DEPLOYMENT_STAGES } from '../deploymentUtils';
+  import { press } from '../press';
+  import {
+    activeDeployment,
+    deployPhase,
+    deployStatus,
+    pendingDeployments,
+    rollingBackId,
+    transferSummary,
+  } from '../stores';
+  import {
+    dockOpen,
+    dockTab,
+    showDock,
+    showLiveRun,
+    type DockTab,
+  } from '../workspace';
   import AppLogPanel from './AppLogPanel.svelte';
   import Icon from './Icon.svelte';
   import RunLog from './RunLog.svelte';
@@ -19,6 +34,10 @@
     },
     { id: 'log', label: 'Application log' },
   ]);
+  const phase = $derived(
+    DEPLOYMENT_STAGES.find((stage) => stage.key === $deployPhase)?.label ??
+      'Starting'
+  );
 </script>
 
 <section class="pane dock" aria-label="Output and transfers">
@@ -29,13 +48,27 @@
       active={$dockOpen ? $dockTab : ''}
       onselect={(id) => showDock(id as DockTab)}
     />
+    <span class="dock-status push-left" role="status">
+      {#if $deployStatus === 'running'}
+        <button type="button" class="link ellipsis" onclick={showLiveRun}
+          >{$activeDeployment?.projectName} to {$activeDeployment?.connectionName}:
+          {phase}</button
+        >
+      {:else if $rollingBackId !== null}
+        <Icon name="loader" size={13} spin />Rolling back run #{$rollingBackId}
+      {:else if $pendingDeployments.length}
+        <span class="status is-danger"
+          ><Icon name="warning" size={13} />{$pendingDeployments.length} interrupted</span
+        >
+      {/if}
+    </span>
     <button
       type="button"
-      class="icon-button push-left"
+      class="icon-button"
       aria-label={$dockOpen ? 'Hide output' : 'Show output'}
       aria-expanded={$dockOpen}
       title="{$dockOpen ? 'Hide' : 'Show'} (Ctrl+J)"
-      onclick={() => ($dockOpen = !$dockOpen)}
+      {...press(() => ($dockOpen = !$dockOpen))}
       ><Icon name={$dockOpen ? 'chevronDown' : 'chevronUp'} size={15} /></button
     >
   </header>

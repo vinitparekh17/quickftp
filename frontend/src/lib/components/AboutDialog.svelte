@@ -6,12 +6,14 @@
     $props();
 
   const KEYS = [
-    ['Ctrl+1 to Ctrl+4', 'Go to Projects, Connections, History or Detail'],
+    ['Ctrl+1', 'Choose a project'],
+    ['Ctrl+2', 'Choose where it is published'],
+    ['Ctrl+3, Ctrl+4', 'Go to History or Detail'],
     ['F6, Shift+F6', 'Next or previous pane'],
     ['Arrow keys, Home, End', 'Move through a list'],
     ['Enter', 'Open the selected item'],
-    ['F2', 'Edit the selected project or connection'],
-    ['Del', 'Delete the selected item, after a question'],
+    ['F2', 'Edit the marked project or connection'],
+    ['Del', 'Delete the marked item, after a question'],
     ['Shift+F10', 'Open the menu of the selected item'],
     ['Ctrl+F', 'Find in the current pane'],
     ['F5', 'Refresh'],
@@ -19,7 +21,7 @@
     ['Ctrl+B', 'Browse the files on the server'],
     ['Ctrl+Shift+D', 'Review a deployment. This never starts it'],
     ['Ctrl+J', 'Show or hide output and transfers'],
-    ['Ctrl+Shift+M', 'Maximise the detail pane'],
+    ['Ctrl+Shift+H', 'Show or hide the history'],
     ['Ctrl+,', 'Options'],
   ];
 </script>
@@ -39,7 +41,7 @@
     </table>
     <p class="hint">
       Dividers between panes can be moved with the arrow keys. Double-click a
-      divider to reset it.
+      divider to reset it, or drag it to the edge to hide the pane.
     </p>
   {:else}
     <div class="about">

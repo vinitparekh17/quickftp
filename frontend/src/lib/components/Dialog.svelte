@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
+  import { still } from '../motion';
   import Icon from './Icon.svelte';
 
   interface Props {
@@ -28,6 +29,13 @@
     element.querySelector<HTMLElement>('[data-autofocus]')?.focus();
     return () => element.close();
   });
+
+  // Closes at once, so that the next key already reaches the window. Only the
+  // picture stays while global.css fades it.
+  function leave(node: HTMLDialogElement) {
+    node.close();
+    return { duration: still.matches ? 0 : 130 };
+  }
 </script>
 
 <dialog
@@ -35,6 +43,7 @@
   class="dialog"
   style:width="{width}px"
   aria-labelledby={id}
+  out:leave|global
   oncancel={(event) => {
     event.preventDefault();
     if (!busy) onclose();

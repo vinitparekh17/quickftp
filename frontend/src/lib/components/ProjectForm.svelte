@@ -1,13 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { profileSaved } from '../actions';
+  import { projectSaved } from '../actions';
   import {
     publishCommand,
     publishRuntime,
     readRules,
     RUNTIMES,
   } from '../projectRules';
-  import { addToast } from '../stores';
+  import { environmentShort } from '../selectionScope';
+  import { addToast, connections } from '../stores';
   import type { ProjectDTO } from '../types';
   import { saveProject, selectDirectory } from '../wailsjs';
   import Dialog from './Dialog.svelte';
@@ -16,6 +17,7 @@
     project,
     onclose,
   }: { project: ProjectDTO | null; onclose: () => void } = $props();
+  const id = $props.id();
 
   const DEFAULTS: Record<string, { build: string; output: string }> = {
     angular: { build: 'npm run build', output: 'dist' },
@@ -34,6 +36,7 @@
   let exclude = $state(rules.exclude.join('\n'));
   let keep = $state(rules.keep.join('\n'));
   const runtime = $derived(publishRuntime(buildCommand));
+  let publishesTo = $state(untrack(() => [...(saved?.connectionIds ?? [])]));
   let saving = $state(false);
   let error = $state('');
 
@@ -87,9 +90,10 @@
           exclude: lines(exclude),
           keep: lines(keep),
         }),
+        connectionIds: publishesTo,
       });
       addToast('success', `Project "${name.trim()}" saved`);
-      await profileSaved('project', name.trim());
+      await projectSaved(name.trim(), publishesTo);
       onclose();
     } catch (cause: any) {
       error = cause?.message || String(cause);
@@ -105,7 +109,7 @@
   width={620}
   {onclose}
 >
-  <form id="project-form" onsubmit={save}>
+  <form id="{id}-form" onsubmit={save}>
     {#if error}<p class="notice notice-error" role="alert">{error}</p>{/if}
     <div class="fields">
       <label class="field wide"
@@ -127,10 +131,10 @@
         </select></label
       >
       <div class="field full">
-        <label for="project-path">Project folder on this PC</label>
+        <label for="{id}-path">Project folder on this PC</label>
         <div class="with-button">
           <input
-            id="project-path"
+            id="{id}-path"
             class="input mono"
             bind:value={localPath}
             placeholder="C:\Projects\customer-portal"
@@ -187,6 +191,26 @@
         folder.
       {/if}
     </p>
+    {#if $connections.length}
+      <fieldset class="field">
+        <legend>Published to</legend>
+        <div class="choices">
+          {#each $connections as connection (connection.id)}
+            <label class="check"
+              ><input
+                type="checkbox"
+                value={connection.id}
+                bind:group={publishesTo}
+              /><span class="ellipsis"
+                >{connection.name}{environmentShort(connection.environment)
+                  ? `, ${environmentShort(connection.environment)}`
+                  : ''}<span class="hint">, {connection.host}</span></span
+              ></label
+            >
+          {/each}
+        </div>
+      </fieldset>
+    {/if}
     <div class="fields halves">
       <label class="field"
         ><span>Only publish these files</span><textarea
@@ -229,7 +253,7 @@
     >
     <button
       type="submit"
-      form="project-form"
+      form="{id}-form"
       class="btn btn-primary"
       disabled={saving}>{saving ? 'Saving…' : 'Save'}</button
     >

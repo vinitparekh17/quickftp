@@ -13,7 +13,7 @@ import {
 } from './stores';
 import type { TransferDTO } from './types';
 import { getTransfers, onEvent } from './wailsjs';
-import { loadRuns } from './workspace';
+import { loadProfiles, loadRuns } from './workspace';
 
 export function connectEvents(): () => void {
   const stops: (() => void)[] = [];
@@ -67,6 +67,8 @@ export function connectEvents(): () => void {
     onEvent('deploy:recorded', (data: { deploymentId: number }) => {
       updateDeploymentAttempt({ id: data.deploymentId });
       void loadRuns();
+      // Starting a run also links the project to its connection.
+      void loadProfiles();
     })
   );
 

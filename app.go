@@ -56,6 +56,8 @@ type ProjectDTO struct {
 	BuildCommand      string `json:"buildCommand"`
 	OutputRelPath     string `json:"outputRelPath"`
 	ArtifactRulesJSON string `json:"artifactRulesJson"`
+	// ConnectionIDs are changed with LinkConnection; SaveProject ignores them.
+	ConnectionIDs []int64 `json:"connectionIds"`
 }
 
 // DeploymentDTO is the frontend-safe representation of a deployment record.
@@ -530,6 +532,11 @@ func (a *App) SaveProject(dto ProjectDTO) error {
 		ArtifactRulesJSON: dto.ArtifactRulesJSON,
 	}
 	return a.db.SaveProject(p)
+}
+
+// LinkConnection adds or removes a connection a project is published to.
+func (a *App) LinkConnection(projectID, connectionID int64, linked bool) error {
+	return a.db.LinkConnection(projectID, connectionID, linked)
 }
 
 // DeleteProject removes a project profile by id.
@@ -1141,6 +1148,7 @@ func projectToDTO(p storage.Project) ProjectDTO {
 		BuildCommand:      p.BuildCommand,
 		OutputRelPath:     p.OutputRelPath,
 		ArtifactRulesJSON: p.ArtifactRulesJSON,
+		ConnectionIDs:     append([]int64{}, p.ConnectionIDs...),
 	}
 }
 

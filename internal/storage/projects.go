@@ -14,6 +14,21 @@ type Project struct {
 	BuildCommand      string
 	OutputRelPath     string
 	ArtifactRulesJSON string
+	// ConnectionIDs are the linked connections. Only ListProjects fills them, and
+	// only LinkConnection changes them.
+	ConnectionIDs []int64
+}
+
+// LinkConnection adds or removes a connection a project is published to.
+func (db *DB) LinkConnection(projectID, connectionID int64, linked bool) error {
+	query := `INSERT INTO project_connections(project_id, connection_id) VALUES(?, ?) ON CONFLICT DO NOTHING`
+	if !linked {
+		query = `DELETE FROM project_connections WHERE project_id=? AND connection_id=?`
+	}
+	if _, err := db.Conn.Exec(query, projectID, connectionID); err != nil {
+		return fmt.Errorf("the project or the connection no longer exists: %w", err)
+	}
+	return nil
 }
 
 // SaveProject creates the project, or updates it if it has an ID. Names are

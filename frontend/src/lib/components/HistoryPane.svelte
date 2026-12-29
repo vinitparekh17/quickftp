@@ -1,32 +1,39 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { runMenu } from '../actions';
   import { formatDateTime, resolveDeploymentStatus } from '../deploymentUtils';
-  import { runsInScope, type HistoryScope } from '../selectionScope';
+  import {
+    environmentShort,
+    runsInScope,
+    type HistoryScope,
+  } from '../selectionScope';
   import {
     activeDeployment,
     activeDeploymentId,
+    connections,
     deployStatus,
     rollingBackId,
   } from '../stores';
   import type { DeploymentDTO } from '../types';
   import {
     detailTab,
+    filteringHistory,
     focusPane,
     HISTORY_LIMIT,
     historyRuns,
     historyScope,
     reviewing,
-    selectedConnection,
     selectedConnectionId,
-    selectedProject,
     selectedProjectId,
     selectedRunId,
   } from '../workspace';
+  import Icon from './Icon.svelte';
   import ListPane from './ListPane.svelte';
   import StatusText from './StatusText.svelte';
 
   let status = $state('');
   let search = $state('');
+  let field: HTMLInputElement | undefined = $state();
 
   const FILTERS: [string, string, string[]][] = [
     ['', 'Any result', []],
@@ -78,6 +85,14 @@
       : $historyScope === 'connection'
         ? run.projectName
         : `${run.projectName} › ${run.connectionName}`;
+  const environment = (run: DeploymentDTO) =>
+    $connections.find((item) => item.id === run.connectionId)?.environment;
+
+  // A hidden filter must not hide runs.
+  function toggleFilter() {
+    status = search = '';
+    $filteringHistory = !$filteringHistory;
+  }
   const when = (iso: string) => {
     const date = new Date(iso);
     return date.toDateString() === new Date().toDateString()
@@ -98,6 +113,25 @@
   }
 </script>
 
+{#snippet filter()}
+  <input
+    class="input small grow"
+    data-find
+    bind:this={field}
+    onkeydown={(event) => {
+      if (event.key !== 'Escape') return;
+      toggleFilter();
+      focusPane('history');
+    }}
+    aria-label="Find a run"
+    placeholder="Find a run"
+    bind:value={search}
+  />
+  <select class="input small" aria-label="Result" bind:value={status}>
+    {#each FILTERS as [id, label]}<option value={id}>{label}</option>{/each}
+  </select>
+{/snippet}
+
 <ListPane
   pane="history"
   title="History"
@@ -112,46 +146,54 @@
     focusPane('detail');
   }}
   menu={runMenu}
+  toolbar={$filteringHistory ? filter : undefined}
 >
   {#snippet tools()}
     <select
-      class="input small"
+      class="input small quiet"
       aria-label="Show runs of"
       value={$historyScope}
       onchange={(event) =>
         ($historyScope = event.currentTarget.value as HistoryScope)}
     >
-      <option value="project">{$selectedProject?.name ?? 'This project'}</option
-      >
-      <option value="pair">This project on this connection</option>
-      <option value="connection"
-        >{$selectedConnection?.name ?? 'This connection'}</option
-      >
+      <option value="project">This project</option>
+      <option value="pair">This project to this server</option>
+      <option value="connection">All projects to this server</option>
       <option value="all">All projects</option>
     </select>
-  {/snippet}
-  {#snippet toolbar()}
-    <input
-      class="input small grow"
-      data-find
-      aria-label="Find a run"
-      placeholder="Find a run"
-      bind:value={search}
-    />
-    <select class="input small" aria-label="Result" bind:value={status}>
-      {#each FILTERS as [id, label]}<option value={id}>{label}</option>{/each}
-    </select>
-  {/snippet}
-  {#snippet row(run)}
-    <span class="column-status"><StatusText {run} /></span>
-    <span class="hint column-id">{run.id ? `#${run.id}` : 'New'}</span>
-    <span class="ellipsis grow" title={target(run)}>{target(run)}</span>
-    <span class="hint nowrap" title={formatDateTime(run.startedAt)}
-      >{when(run.startedAt)}</span
+    <button
+      type="button"
+      class="icon-button"
+      aria-label={$filteringHistory ? 'Close the filter' : 'Find a run'}
+      aria-pressed={$filteringHistory}
+      title="{$filteringHistory ? 'Close the filter' : 'Find a run'} (Ctrl+F)"
+      onclick={() => {
+        toggleFilter();
+        if ($filteringHistory) void tick().then(() => field?.focus());
+      }}
+      ><Icon name={$filteringHistory ? 'close' : 'search'} size={14} /></button
     >
   {/snippet}
+  {#snippet row(run)}
+    <span class="run-line">
+      <StatusText {run} />
+      <span class="hint">{run.id ? `#${run.id}` : 'New'}</span>
+      <span class="hint push-left" title={formatDateTime(run.startedAt)}
+        >{when(run.startedAt)}</span
+      >
+    </span>
+    <span class="run-line">
+      <span class="ellipsis grow" title={target(run)}>{target(run)}</span>
+      {#if environmentShort(environment(run))}<span
+          class="environment is-{environment(run)}"
+          >{environmentShort(environment(run))}</span
+        >{/if}
+    </span>
+  {/snippet}
   {#snippet empty()}
-    {all.length ? 'No run matches.' : 'No deployments yet.'}
+    {all.length
+      ? 'No run matches.'
+      : 'No deployments yet. The history is kept on this PC only.'}
   {/snippet}
   {#snippet footer()}
     {#if all.length >= HISTORY_LIMIT}

@@ -5,6 +5,7 @@
   import Dialog from './Dialog.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
+  const id = $props.id();
 
   let settings: Awaited<ReturnType<typeof getSettings>> | null = $state(null);
   let saving = $state(false);
@@ -47,12 +48,12 @@
 <Dialog title="Options" busy={saving} {onclose}>
   {#if error}<p class="notice notice-error" role="alert">{error}</p>{/if}
   {#if settings}
-    <form id="options-form" onsubmit={save}>
+    <form id="{id}-form" onsubmit={save}>
       <div class="field">
-        <label for="backup-dir">Backup folder on this PC</label>
+        <label for="{id}-backup">Backup folder on this PC</label>
         <div class="with-button">
           <input
-            id="backup-dir"
+            id="{id}-backup"
             class="input mono"
             data-autofocus
             bind:value={settings.backupDir}
@@ -68,10 +69,10 @@
         For new deployments. Existing backups stay where they are.
       </p>
       <div class="field">
-        <label for="download-dir">Download folder</label>
+        <label for="{id}-download">Download folder</label>
         <div class="with-button">
           <input
-            id="download-dir"
+            id="{id}-download"
             class="input mono"
             bind:value={settings.downloadDir}
           /><button
@@ -122,7 +123,7 @@
     >
     <button
       type="submit"
-      form="options-form"
+      form="{id}-form"
       class="btn btn-primary"
       disabled={saving || !settings}>{saving ? 'Saving…' : 'Save'}</button
     >
