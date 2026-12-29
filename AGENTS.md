@@ -72,6 +72,7 @@ The application architecture spans four core milestones. The desktop shell and c
 - Never repeat a refused login; it can lock the account.
 - `project_connections` links projects to connections. It only helps to choose: a deployment never depends on it, and a run's target is what its row says. Never select a connection by itself that is not linked to the project.
 - Motion only uses opacity and transform, takes at most 200 ms, and never delays an action. Use `press()` for choices that can be undone and `onclick` for everything that changes a server or deletes something. An element that fades must not react any more, and opening something again must create a new instance (`{#key}`).
+- The look is plum on lavender off-white: rounded panes on a tinted window, pills for results and environments, headings in Source Serif (bundled, `--serif`), everything else in the system font. `--gold` is only for decoration. No cards, charts or pictures that do not help to deploy.
 - Colours come from the variables in `global.css`; no pure white. `--chrome` is repeated in `index.html` and `main.go` for the first frame. Text needs a contrast of 4.5 on every surface.
 - New components use Svelte 5 runes. The window must stay usable at 900×600; server and environment are never cut off.
 - Do not delete or replace a remote file until its backup is present and verified. Keep each deployment's backup path isolated.

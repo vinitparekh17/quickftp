@@ -371,7 +371,7 @@
   >
   <span class="hint nowrap push-left"
     >{loading
-      ? 'Reading the folder…'
+      ? 'Reading…'
       : chosen.length
         ? `${chosen.length} selected`
         : `${visible.length} items`}</span

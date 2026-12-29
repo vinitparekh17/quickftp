@@ -18,7 +18,7 @@
   let height = $state(600); // of the area below the target bar
 
   const HEADER = 34;
-  const MAIN_MIN = 190;
+  const MAIN_MIN = 220; // with the gaps around it
   const DOCK_MIN = 120;
   const HISTORY_MIN = 230;
 

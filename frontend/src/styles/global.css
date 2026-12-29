@@ -1,31 +1,35 @@
-/* Compact desktop styles: one window, warm off-white surfaces, few lines.
+/* Compact desktop styles: one window, plum on lavender off-white, few lines.
    A colour never stands alone; there is always a word next to it.
    Motion only uses opacity and transform, so it never makes the window lay out
    again, and it never delays an action. */
 :root {
-  --accent: #1f5bb0;
-  --accent-dark: #17488d;
-  --accent-light: #dbe3ea;
-  --danger: #ad2a20;
-  --danger-dark: #8b1f17;
-  --danger-light: #f6e2dc;
-  --success: #1f673a;
-  --success-light: #e2ebdc;
-  --warning: #7d4c00;
-  --warning-light: #f6e8ca;
-  --text: #25221d;
-  --text-soft: #5f594f;
-  --on-colour: #fffcf5;
-  --line: #dbd5c9;
-  --line-strong: #b9b1a2;
-  /* From the back to the front: window, side, main, what floats above. */
-  --chrome: #efece5;
-  --side: #f4f2ec;
-  --surface: #f9f7f2;
-  --raised: #fcfaf6;
-  --hover: #e9e5dc;
-  --selected: #e2ddd2;
-  --shadow: 0 1px 2px rgb(60 48 30 / 8%), 0 12px 34px rgb(60 48 30 / 20%);
+  --accent: #593477;
+  --accent-dark: #45265f;
+  --accent-light: #e6daf0;
+  --gold: #b69a70; /* only for decoration, too light for text */
+  --danger: #98404e;
+  --danger-dark: #7c303d;
+  --danger-light: #f6eaec;
+  --success: #356247;
+  --success-light: #e3efe7;
+  --warning: #7a5320;
+  --warning-light: #f5efe3;
+  --heading: #382047;
+  --text: #352b3d;
+  --text-soft: #62586a;
+  --on-colour: #fbf9f7;
+  --line: #e5dde9;
+  --line-strong: #c3b7cc;
+  /* From the back to the front: window, bars, panes, what floats above. */
+  --chrome: #f2eef4;
+  --side: #f7f4f8;
+  --surface: #fbf9f7;
+  --raised: #fcfafa;
+  --hover: #f1ebf5;
+  --selected: #eae1f1;
+  --shadow: 0 1px 2px rgb(56 32 71 / 8%), 0 12px 34px rgb(56 32 71 / 20%);
+  --shadow-pane: 0 1px 3px rgb(56 32 71 / 10%);
+  --serif: 'Source Serif 4', Georgia, serif;
   --row: 26px;
   --mono: 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
   --quick: 90ms;
@@ -46,7 +50,7 @@ body,
 }
 body {
   overflow: hidden;
-  background: var(--chrome);
+  background: linear-gradient(165deg, var(--side), #ebe2f1) var(--chrome);
   color: var(--text);
   font:
     13px/1.4 'Segoe UI',
@@ -67,6 +71,13 @@ ol,
 dl,
 dd {
   margin: 0;
+}
+h2,
+.target-text strong,
+.pane-title strong {
+  color: var(--heading);
+  font-family: var(--serif);
+  font-weight: 600;
 }
 :focus-visible {
   outline: 2px solid var(--accent);
@@ -138,7 +149,7 @@ kbd {
   min-height: 28px;
   padding: 2px 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--raised);
   white-space: nowrap;
   transition:
@@ -190,7 +201,7 @@ kbd {
 .btn:disabled {
   border-color: var(--line);
   background: var(--chrome);
-  color: #6f685c;
+  color: var(--text-soft);
 }
 .icon-button {
   display: inline-flex;
@@ -235,7 +246,7 @@ kbd {
   height: 28px;
   padding: 2px 8px;
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--raised);
   user-select: text;
 }
@@ -333,7 +344,7 @@ progress {
 .notice {
   padding: 7px 10px;
   border-left: 3px solid;
-  border-radius: 4px;
+  border-radius: 8px;
 }
 .notice p + p {
   margin-top: 4px;
@@ -360,11 +371,30 @@ progress {
 .status.small {
   font-size: 12px;
 }
+.badge {
+  padding: 0 9px 0 6px;
+  border-radius: 9px;
+  background: var(--selected);
+  font-size: 12px;
+  line-height: 18px;
+}
+.badge.is-info {
+  background: #d8c7e6;
+}
+.badge.is-success {
+  background: var(--success-light);
+}
+.badge.is-warning {
+  background: #f3e7d0;
+}
+.badge.is-danger {
+  background: #f4dfe3;
+}
 .environment {
   flex: none;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid;
-  border-radius: 4px;
+  border-radius: 9px;
   font-size: 11px;
   font-weight: 600;
   line-height: 16px;
@@ -376,9 +406,11 @@ progress {
   color: var(--on-colour);
 }
 .environment.is-test {
+  background: var(--warning-light);
   color: var(--warning);
 }
 .environment.is-dev {
+  background: var(--success-light);
   color: var(--success);
 }
 .environment.is-unset {
@@ -401,7 +433,8 @@ progress {
   gap: 4px;
   height: 60px;
   padding: 0 12px 0 8px;
-  border-bottom: 1px solid var(--line);
+  background: linear-gradient(90deg, var(--surface), #f0e7f5);
+  box-shadow: 0 1px 4px rgb(56 32 71 / 12%);
 }
 .target-part {
   position: relative;
@@ -447,11 +480,11 @@ progress {
 .target-icon,
 .target-arrow {
   flex: none;
-  color: var(--text-soft);
+  color: var(--accent);
   line-height: 0;
 }
-.live .target-icon {
-  color: var(--accent);
+.target-arrow {
+  color: var(--gold);
 }
 .target-text {
   display: flex;
@@ -463,9 +496,8 @@ progress {
   line-height: 1.45;
 }
 .target-text strong {
-  color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 16px;
+  line-height: 21px;
 }
 .target-name,
 .target-address {
@@ -526,6 +558,10 @@ progress {
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  padding: 10px 10px 0;
+}
+.panes:has(.dock.open) {
+  padding-bottom: 10px;
 }
 .main-row {
   display: flex;
@@ -543,33 +579,33 @@ progress {
 .dock-slot {
   display: flex;
   flex: none;
-  border-top: 1px solid var(--line);
 }
 .splitter {
   position: relative;
   z-index: 1;
   flex: none;
-  background: var(--line);
   touch-action: none;
 }
 .splitter-x {
-  width: 1px;
+  width: 10px;
   cursor: ew-resize;
 }
 .splitter-y {
-  height: 1px;
+  height: 10px;
   cursor: ns-resize;
 }
-/* A wider area to grab than the line that is drawn. */
+/* The gap between the panes is the divider; a bar shows when it can move. */
 .splitter::after {
   position: absolute;
-  inset: -3px;
+  inset: 12px 3px;
+  border-radius: 2px;
   content: '';
-}
-.splitter::after {
   background: var(--accent);
   opacity: 0;
   transition: opacity var(--quick);
+}
+.splitter-y::after {
+  inset: 3px 12px;
 }
 /* Not while the mouse only passes over it. */
 .splitter:hover::after {
@@ -605,28 +641,31 @@ progress {
   flex-direction: column;
   /* What changes in one pane never makes another lay out or paint again. */
   contain: strict;
+  border-radius: 12px;
   background: var(--surface);
+  box-shadow: var(--shadow-pane);
   transition: opacity var(--quick);
 }
 [data-pane='history'] {
   animation: from-left var(--open) var(--ease);
-  background: var(--side);
 }
 .pane-header {
   display: flex;
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 6px 0 14px;
+  height: 40px;
+  padding: 0 8px 0 16px;
 }
 [data-pane='detail'] .pane-header {
   padding-left: 6px;
   border-bottom: 1px solid var(--line);
 }
 .pane-header h2 {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 16px;
+}
+.pane-title strong {
+  font-size: 15px;
 }
 .pane-tools {
   display: flex;
@@ -662,8 +701,11 @@ progress {
 .pane-footer .hint {
   flex: 1;
 }
-.dock {
-  background: var(--chrome);
+/* Closed, it is only a line of tabs on the window itself. */
+.dock:not(.open) {
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 .dock .pane-header {
   height: 34px;
@@ -838,7 +880,7 @@ progress {
   gap: 1px;
   margin: 0 6px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 9px;
   content-visibility: auto;
   contain-intrinsic-height: 46px;
 }
@@ -873,7 +915,7 @@ progress {
 .grid th,
 .grid td {
   padding: 4px 10px;
-  border-bottom: 1px solid #e9e4d9;
+  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
 }
@@ -915,6 +957,7 @@ progress {
     inset 0 -1px var(--accent);
 }
 .table-scroll:focus-visible {
+  border-radius: 0 0 12px 12px;
   outline-width: 1px;
 }
 /* The last listing stays while the server is asked again. */
@@ -1070,7 +1113,7 @@ progress {
   max-height: calc(100vh - 32px);
   padding: 0;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 14px;
   background: var(--raised);
   color: inherit;
   box-shadow: var(--shadow);
@@ -1091,7 +1134,7 @@ progress {
   transform: none;
 }
 .dialog::backdrop {
-  background: rgb(50 42 30 / 30%);
+  background: rgb(56 32 71 / 32%);
   opacity: 0;
   transition:
     opacity 120ms,
@@ -1119,8 +1162,7 @@ progress {
   padding: 9px 9px 9px 16px;
 }
 .dialog-header h2 {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 18px;
   overflow-wrap: anywhere;
 }
 .dialog-body,
@@ -1249,7 +1291,7 @@ progress {
   max-height: calc(100vh - 90px);
   flex-direction: column;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 12px;
   animation: drop 140ms var(--ease);
   background: var(--raised);
   box-shadow: var(--shadow);

@@ -15,6 +15,6 @@
   );
 </script>
 
-<span class="status {status.badgeClass.replace('badge-', 'is-')}"
+<span class="status badge {status.badgeClass.replace('badge-', 'is-')}"
   ><Icon name={status.icon} size={13} spin={status.spin} />{status.label}</span
 >

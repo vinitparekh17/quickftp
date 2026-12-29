@@ -276,7 +276,7 @@ quickftp/
 
 ## License
 
-MIT
+MIT. The headings use Source Serif 4, licensed under the SIL Open Font License 1.1.
 
 
 ### Export and import data

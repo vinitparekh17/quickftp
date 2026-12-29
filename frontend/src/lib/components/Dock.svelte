@@ -40,7 +40,10 @@
   );
 </script>
 
-<section class="pane dock" aria-label="Output and transfers">
+<section
+  class={['pane dock', { open: $dockOpen }]}
+  aria-label="Output and transfers"
+>
   <header class="pane-header">
     <Tabs
       label="Output and transfers"
