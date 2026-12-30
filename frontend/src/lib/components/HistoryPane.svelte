@@ -22,6 +22,7 @@
     HISTORY_LIMIT,
     historyRuns,
     historyScope,
+    loadingWorkspace,
     reviewing,
     selectedConnectionId,
     selectedProjectId,
@@ -191,9 +192,11 @@
     </span>
   {/snippet}
   {#snippet empty()}
-    {all.length
-      ? 'No run matches.'
-      : 'No deployments yet. The history is kept on this PC only.'}
+    {#if !$loadingWorkspace}
+      {all.length
+        ? 'No run matches.'
+        : 'No deployments yet. The history is kept on this PC only.'}
+    {/if}
   {/snippet}
   {#snippet footer()}
     {#if all.length >= HISTORY_LIMIT}

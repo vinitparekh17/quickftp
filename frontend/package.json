@@ -22,7 +22,8 @@
     "vite": "^8.4.6"
   },
   "dependencies": {
-    "@fontsource/source-serif-4": "^5.2.9",
+    "@fontsource/ibm-plex-mono": "^6.0.1",
+    "@fontsource/ibm-plex-sans": "^6.0.1",
     "lucide-svelte": "^1.0.1"
   }
 }

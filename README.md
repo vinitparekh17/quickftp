@@ -276,7 +276,7 @@ quickftp/
 
 ## License
 
-MIT. The headings use Source Serif 4, licensed under the SIL Open Font License 1.1.
+MIT. The bundled fonts IBM Plex Sans and IBM Plex Mono are licensed under the SIL Open Font License 1.1.
 
 
 ### Export and import data

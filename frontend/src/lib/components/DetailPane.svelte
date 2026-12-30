@@ -9,6 +9,7 @@
     reviewing,
     selectedConnection,
     selectedProject,
+    selectedProjectId,
     selectedRun,
     type DetailTab,
   } from '../workspace';
@@ -30,7 +31,7 @@
 </script>
 
 <section class="pane" data-pane="detail" aria-label="Detail">
-  {#if $projects.length || $connections.length}
+  {#if $projects.length || $connections.length || ($loadingWorkspace && $selectedProjectId !== null)}
     <header class="pane-header">
       {#if $selectedProject}
         <button

@@ -5,7 +5,9 @@
     historyOpen,
     historyRuns,
     layout,
+    loadingWorkspace,
     selectedProject,
+    selectedProjectId,
   } from '../workspace';
   import DetailPane from './DetailPane.svelte';
   import Dock from './Dock.svelte';
@@ -30,9 +32,13 @@
   const history = $derived(
     Math.max(HISTORY_MIN, Math.min(historyMax, $layout.history))
   );
-  // Without a project there is no history, only the first steps.
+  // Without a project there is no history, only the first steps. While QuickFTP
+  // starts, a remembered project already gets the space, so that nothing jumps.
   const showHistory = $derived(
-    $historyOpen && ($selectedProject !== null || $historyRuns.length > 0)
+    $historyOpen &&
+      ($selectedProject !== null ||
+        $historyRuns.length > 0 ||
+        ($loadingWorkspace && $selectedProjectId !== null))
   );
 </script>
 

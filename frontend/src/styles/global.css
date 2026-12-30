@@ -38,9 +38,9 @@
   --shadow:
     0 1px 2px rgb(var(--shade) / 8%), 0 12px 34px rgb(var(--shade) / 20%);
   --shadow-pane: 0 1px 3px rgb(var(--shade) / 10%);
-  --serif: 'Source Serif 4', Georgia, serif;
+  --sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
   --row: 26px;
-  --mono: 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
+  --mono: 'IBM Plex Mono', Consolas, monospace;
   --quick: 90ms;
   --open: 150ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -62,10 +62,7 @@ body {
   background: linear-gradient(165deg, var(--side), var(--chrome-deep))
     var(--chrome);
   color: var(--text);
-  font:
-    13px/1.4 'Segoe UI',
-    system-ui,
-    sans-serif;
+  font: 13px/1.4 var(--sans);
   user-select: none;
 }
 button,
@@ -86,7 +83,6 @@ h2,
 .target-text strong,
 .pane-title strong {
   color: var(--heading);
-  font-family: var(--serif);
   font-weight: 600;
 }
 :focus-visible {
