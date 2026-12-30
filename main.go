@@ -23,7 +23,7 @@ func main() {
 			Assets: assets,
 		},
 		// The same as --chrome in global.css, so that nothing flashes white at the start.
-		BackgroundColour: options.NewRGB(0xf2, 0xee, 0xf4),
+		BackgroundColour: options.NewRGB(0xec, 0xed, 0xf7),
 		Menu:             app.menu(),
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,

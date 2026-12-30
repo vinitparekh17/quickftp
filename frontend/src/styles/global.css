@@ -1,34 +1,43 @@
-/* Compact desktop styles: one window, plum on lavender off-white, few lines.
+/* Compact desktop styles: one window, indigo on cool off-white, few lines.
    A colour never stands alone; there is always a word next to it.
    Motion only uses opacity and transform, so it never makes the window lay out
-   again, and it never delays an action. */
+   again, and it never delays an action.
+   Every colour is set here. The neutral ones never have more red than green,
+   otherwise the window looks pink. */
 :root {
-  --accent: #593477;
-  --accent-dark: #45265f;
-  --accent-light: #e6daf0;
-  --gold: #b69a70; /* only for decoration, too light for text */
-  --danger: #98404e;
-  --danger-dark: #7c303d;
-  --danger-light: #f6eaec;
-  --success: #356247;
-  --success-light: #e3efe7;
-  --warning: #7a5320;
-  --warning-light: #f5efe3;
-  --heading: #382047;
-  --text: #352b3d;
-  --text-soft: #62586a;
-  --on-colour: #fbf9f7;
-  --line: #e5dde9;
-  --line-strong: #c3b7cc;
+  --accent: #4038a0;
+  --accent-bright: #5b4fd0; /* only the end of a gradient */
+  --accent-dark: #302a80;
+  --accent-light: #d9dcf6;
+  --gold: #b8985c; /* only for decoration, too light for text */
+  --danger: #a3302a;
+  --danger-dark: #82231e;
+  --danger-light: #f8e8e4;
+  --danger-tag: #f6ddd6;
+  --success: #24643f;
+  --success-light: #def0e6;
+  --warning: #7a5210;
+  --warning-light: #f8f0dc;
+  --warning-tag: #f5e7c4;
+  --running-tag: #ccd0f2;
+  --heading: #232052;
+  --text: #2a2b40;
+  --text-soft: #575a75;
+  --on-colour: #f8f8fc;
+  --line: #dfe0ee;
+  --line-strong: #b3b6d0;
   /* From the back to the front: window, bars, panes, what floats above. */
-  --chrome: #f2eef4;
-  --side: #f7f4f8;
-  --surface: #fbf9f7;
-  --raised: #fcfafa;
-  --hover: #f1ebf5;
-  --selected: #eae1f1;
-  --shadow: 0 1px 2px rgb(56 32 71 / 8%), 0 12px 34px rgb(56 32 71 / 20%);
-  --shadow-pane: 0 1px 3px rgb(56 32 71 / 10%);
+  --chrome: #ecedf7;
+  --chrome-deep: #e0e2f4;
+  --side: #f3f4fb;
+  --surface: #f8f8fc;
+  --raised: #fafafd;
+  --hover: #ecedf9;
+  --selected: #e1e3f6;
+  --shade: 35 32 82;
+  --shadow:
+    0 1px 2px rgb(var(--shade) / 8%), 0 12px 34px rgb(var(--shade) / 20%);
+  --shadow-pane: 0 1px 3px rgb(var(--shade) / 10%);
   --serif: 'Source Serif 4', Georgia, serif;
   --row: 26px;
   --mono: 'Cascadia Mono', Consolas, 'Liberation Mono', monospace;
@@ -50,7 +59,8 @@ body,
 }
 body {
   overflow: hidden;
-  background: linear-gradient(165deg, var(--side), #ebe2f1) var(--chrome);
+  background: linear-gradient(165deg, var(--side), var(--chrome-deep))
+    var(--chrome);
   color: var(--text);
   font:
     13px/1.4 'Segoe UI',
@@ -178,10 +188,14 @@ kbd {
   padding: 0 8px;
   font-size: 12px;
 }
+/* The plain colour below the gradient keeps the button from turning pale while
+   it fades to the hover colour. */
 .btn-primary {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: transparent;
+  background: linear-gradient(100deg, var(--accent), var(--accent-bright))
+    var(--accent);
   color: var(--on-colour);
+  background-origin: border-box;
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-dark);
@@ -284,6 +298,9 @@ legend {
 .input:disabled {
   background: var(--chrome);
 }
+::placeholder {
+  color: var(--text-soft);
+}
 textarea.input {
   height: auto;
   resize: vertical;
@@ -379,16 +396,16 @@ progress {
   line-height: 18px;
 }
 .badge.is-info {
-  background: #d8c7e6;
+  background: var(--running-tag);
 }
 .badge.is-success {
   background: var(--success-light);
 }
 .badge.is-warning {
-  background: #f3e7d0;
+  background: var(--warning-tag);
 }
 .badge.is-danger {
-  background: #f4dfe3;
+  background: var(--danger-tag);
 }
 .environment {
   flex: none;
@@ -433,8 +450,8 @@ progress {
   gap: 4px;
   height: 60px;
   padding: 0 12px 0 8px;
-  background: linear-gradient(90deg, var(--surface), #f0e7f5);
-  box-shadow: 0 1px 4px rgb(56 32 71 / 12%);
+  background: linear-gradient(90deg, var(--surface), var(--chrome-deep));
+  box-shadow: 0 1px 4px rgb(var(--shade) / 12%);
 }
 .target-part {
   position: relative;
@@ -529,7 +546,7 @@ progress {
   position: absolute;
   inset: 0 70% 0 0;
   animation: working 1.5s ease-in-out infinite;
-  background: var(--accent);
+  background: linear-gradient(90deg, var(--accent), var(--accent-bright));
   content: '';
 }
 @keyframes working {
@@ -1134,7 +1151,7 @@ progress {
   transform: none;
 }
 .dialog::backdrop {
-  background: rgb(56 32 71 / 32%);
+  background: rgb(var(--shade) / 32%);
   opacity: 0;
   transition:
     opacity 120ms,
