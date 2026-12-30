@@ -129,8 +129,8 @@
           </li>
           <li>
             <span
-              ><strong>Review and deploy</strong>You see the target and every
-              option before anything is sent.</span
+              ><strong>Review and deploy</strong>You see every file that will
+              change before anything is sent.</span
             >
           </li>
         </ol>

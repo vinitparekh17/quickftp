@@ -60,7 +60,7 @@ func TestDeployKeepsServerFilesUnlessDeletionIsRequested(t *testing.T) {
 	})
 	var logs []string
 	e.OnLog = func(_, line string) { logs = append(logs, line) }
-	id, err := e.Deploy(context.Background(), project, conn, []Artifact{artifact(t, "index.html", "new")})
+	id, err := deployNow(context.Background(), e, project, conn, []Artifact{artifact(t, "index.html", "new")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCancelDuringReplacementNeverLeavesFileMissing(t *testing.T) {
 			cancel()
 		}
 	}}
-	id, err := e.Deploy(ctx, project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b")})
+	id, err := deployNow(ctx, e, project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b")})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("deployment did not stop: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestCancelDuringReplacementNeverLeavesFileMissing(t *testing.T) {
 func TestRollbackRecoversRunLeftRunningByCrash(t *testing.T) {
 	e, ftp, project, conn := testEngine(t, map[string][]byte{"/site/a.js": []byte("old a"), "/site/b.js": []byte("old b")})
 	e.Client = &hookedFTP{memoryFTP: ftp, failRename: "/site/b.js"}
-	id, err := e.Deploy(context.Background(), project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b"), artifact(t, "c.js", "new c")})
+	id, err := deployNow(context.Background(), e, project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b"), artifact(t, "c.js", "new c")})
 	if err == nil {
 		t.Fatal("expected the refused rename to stop the run")
 	}
@@ -123,7 +123,7 @@ func TestRollbackRecoversRunLeftRunningByCrash(t *testing.T) {
 func TestRollbackChecksAllBackupsBeforeChangingAnything(t *testing.T) {
 	e, ftp, project, conn := testEngine(t, map[string][]byte{"/site/a.js": []byte("old a"), "/site/b.js": []byte("old b")})
 	e.Client = &hookedFTP{memoryFTP: ftp, failRename: "/site/b.js"}
-	id, deployErr := e.Deploy(context.Background(), project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b")})
+	id, deployErr := deployNow(context.Background(), e, project, conn, []Artifact{artifact(t, "a.js", "new a"), artifact(t, "b.js", "new b")})
 	if deployErr == nil {
 		t.Fatal("expected a failed run")
 	}

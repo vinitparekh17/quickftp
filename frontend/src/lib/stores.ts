@@ -5,6 +5,7 @@ import type {
   DeploymentDTO,
   ToastMessage,
   DeployLog,
+  ReviewDTO,
 } from './types';
 
 // Data stores
@@ -55,6 +56,10 @@ export const deployPhase = writable<string>('');
 export const deployStatus = writable<
   'idle' | 'running' | 'completed' | 'failed' | 'cancelled'
 >('idle');
+/** The running work only builds and reads; it does not change the server. */
+export const preparing = writable(false);
+/** A deployment that waits for the decision of the user. */
+export const prepared = writable<ReviewDTO | null>(null);
 export const activeDeploymentId = writable<number | null>(null);
 export const rollingBackId = writable<number | null>(null);
 
@@ -86,17 +91,23 @@ export function addToast(
   }, duration);
 }
 
-// A live attempt exists during the build, before SQLite allocates its run ID.
+// A live attempt exists before SQLite allocates its run ID, also while it is only
+// being prepared.
 export const activeDeployment = writable<DeploymentDTO | null>(null);
 
 export function beginDeploymentAttempt(
   projectName: string,
-  connectionName: string
+  connectionName: string,
+  onlyPrepares = false
 ) {
   const project = get(projects).find((p) => p.name === projectName);
   const connection = get(connections).find((c) => c.name === connectionName);
-  deployLogs.set([]);
-  deployPhase.set('build');
+  const phase = onlyPrepares ? 'build' : 'planning';
+  // The output of the preparation belongs to the run that follows.
+  if (onlyPrepares) deployLogs.set([]);
+  preparing.set(onlyPrepares);
+  prepared.set(null);
+  deployPhase.set(phase);
   activeDeploymentId.set(0);
   activeDeployment.set({
     id: 0,
@@ -111,7 +122,7 @@ export function beginDeploymentAttempt(
     connectionPort: connection?.port,
     remoteRoot: connection?.remoteRoot,
     status: 'running',
-    currentPhase: 'build',
+    currentPhase: phase,
     backupDir: '',
     errorMessage: '',
     startedAt: new Date().toISOString(),

@@ -17,6 +17,27 @@ func (db *DB) AppendDeploymentLog(id int64, stream, line string) error {
 	_, err := db.Conn.Exec(`INSERT INTO deployment_logs(deployment_id,stream,line) VALUES(?,?,?)`, id, stream, line)
 	return err
 }
+
+// AppendDeploymentLogs stores output that was collected before the run existed.
+func (db *DB) AppendDeploymentLogs(id int64, lines []DeploymentLog) error {
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	insert, err := tx.Prepare(`INSERT INTO deployment_logs(deployment_id,stream,line) VALUES(?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for _, line := range lines {
+		if _, err := insert.Exec(id, line.Stream, line.Line); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (db *DB) DeploymentLogs(id int64, offset, limit int) (DeploymentLogPage, error) {
 	page := DeploymentLogPage{Entries: []DeploymentLog{}}
 	if offset < 0 {

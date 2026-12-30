@@ -12,8 +12,9 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
 - `internal/creds`: credential-store interface with Windows Credential Manager and non-Windows in-memory implementations.
 - `internal/projecthandler`: Angular and .NET build runners, output discovery (also for `-r <runtime>`), artifact include/exclude and server keep rules, and streamed stdout/stderr callbacks.
 - `internal/transfer`: FTP and explicit FTPS client, recursive listing, binary file operations, journaled deployment, local per-deployment backups, checksum verification, uncertain-operation reconciliation, stale-file deletion, and explicit rollback.
-- `internal/deploy`: `Service` connects saved profiles, credentials, handlers, and the transfer engine. Its `DeployProject` and `Rollback` methods are the main backend entry points.
-- `app.go` & `main.go`: Wails v2 runtime shell binding Go backend methods to the desktop UI, providing DTO conversions, background deployment lifecycle, and real-time event streaming (`deploy:started`, `deploy:phase`, `deploy:log`, `deploy:complete`, `deploy:error`).
+- `internal/source`: reads the git commit of a build and whether there were uncommitted changes.
+- `internal/deploy`: `Service` connects saved profiles, credentials, handlers, and the transfer engine. `Prepare` builds and compares without changing the server, `Execute` carries out what was approved, `Rollback` undoes a run. The rules for production are in `production.go`.
+- `app.go` & `main.go`: Wails v2 runtime shell binding Go backend methods to the desktop UI, providing DTO conversions, background deployment lifecycle, and real-time event streaming (`deploy:started`, `deploy:phase`, `deploy:log`, `deploy:prepared`, `deploy:complete`, `deploy:error`, `deploy:cancelled`). `deployment.go` holds the prepared review until the user starts it.
 - `menu.go`: native menu. It only shows the shortcuts; the page handles the keys, because Wails passes every key to it. `menu_test.go` checks that `commands.ts` knows every command and shortcut.
 - `frontend/`: Svelte 5 + TypeScript UI in one window, without pages or a sidebar:
   - Target bar with two pickers, project and connection, that also shows server, folder, environment and encryption. While a deployment runs it shows that target and the pickers are off. `Picker.svelte` is the shared list with search.
@@ -22,7 +23,7 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
   - `workspace.ts` holds selection and layout, `actions.ts` what the user can do, `commands.ts` menu commands and keys, `events.ts` backend events, `projectLinks.ts` which connection a project opens with.
 - `cmd/ftp-spike`: opt-in live protocol probe for login, listing, upload, download, rename, and delete. It requires `QUICKFTP_FTP_HOST`, `QUICKFTP_FTP_USERNAME`, and `QUICKFTP_FTP_PASSWORD`; optional variables are `QUICKFTP_FTP_PORT`, `QUICKFTP_FTP_PROTOCOL` (`ftp` or `ftps_explicit`), `QUICKFTP_FTP_TLS_VERIFY`, and `QUICKFTP_FTP_REMOTE_ROOT`.
 
-Deployment order is deliberate: snapshot and verify the current remote files, upload to temporary names, verify their SHA-256, replace targets, then remove files that are not in the build only if `Options.DeleteExtra` is set. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
+Deployment order is deliberate: review and approve the list of files, compare build and server with it again, snapshot and verify the current remote files, upload to temporary names, verify their SHA-256, replace targets, then remove files that are not in the build only if `Options.DeleteExtra` is set. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
 
 ## Roadmap & Execution Status
 
@@ -64,10 +65,13 @@ The application architecture spans four core milestones. The desktop shell and c
 - Do not retry a failed upload, rename, or delete blindly. Inspect remote state first because the server may have completed an operation before its reply was lost.
 - Never edit a released entry in `storage.migrations`; append a new step.
 - A run's server is the target saved in its `deployments` row, not the connection profile, which can be edited. `MarkRemoteWrite` must succeed before a run's first change to the server.
+- There is no way to deploy without a review, for any environment. `Engine.Deploy` only takes a `transfer.Review`, and `Service.Execute` compares the build and the server with it before a run is recorded. `changes` in `review.go` decides which differences count; the check after the backup only looks at files that will be replaced or deleted.
+- A preparation is not a run: it is only recorded if it fails. Cancelling it leaves nothing behind.
+- The rules for production are enforced in `Service.check`. The frontend only shows them. An exception needs a reason and counts for one host and port.
 - Rollback rules live in `transfer.CheckRollback` and `deploy.Service.PlanRollback`. The frontend shows `canRollBack` and `rollbackBlocked`; it must not decide by itself.
 - Once a live file is deleted for replacement, the rename must finish; see `Engine.putInPlace`. Do not make that step cancellable.
 - UI text may only claim what was checked. Do not call replacement atomic.
-- No keyboard shortcut may start a deployment, a rollback or a remote deletion without a question. Ask with `ask()` in `workspace.ts`, not `confirm()`; the focus starts on Cancel.
+- No keyboard shortcut may start a deployment, a rollback or a remote deletion without a question. Ask with `ask()` in `workspace.ts`, not `confirm()`; the focus starts on Cancel. In the review, Enter only starts a deployment to production after its name was typed.
 - `DeleteExtra` must never delete a file that `projecthandler.KeepMatcher` protects. Projects without a saved `keep` list use `DefaultKeep`; `projectRules.ts` shows the same list, and a test compares them.
 - Never repeat a refused login; it can lock the account.
 - `project_connections` links projects to connections. It only helps to choose: a deployment never depends on it, and a run's target is what its row says. Never select a connection by itself that is not linked to the project.

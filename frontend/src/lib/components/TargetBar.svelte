@@ -11,6 +11,7 @@
     activeDeployment,
     connections,
     deployStatus,
+    preparing,
     projects,
   } from '../stores';
   import {
@@ -92,7 +93,9 @@
         >
         <span class="ellipsis" title={live ? undefined : project?.localPath}
           >{live
-            ? 'Deploying'
+            ? $preparing
+              ? 'Preparing'
+              : 'Deploying'
             : project
               ? `${project.projectType === 'dotnet' ? '.NET' : 'Angular'}, ${project.localPath}`
               : 'The folder that is built'}</span
@@ -159,7 +162,9 @@
   </div>
   {#if live}
     <button type="button" class="btn btn-large" onclick={cancelRun}
-      ><Icon name="close" size={15} />Cancel deployment</button
+      ><Icon name="close" size={15} />{$preparing
+        ? 'Cancel preparation'
+        : 'Cancel deployment'}</button
     >
   {:else if !$reviewing}
     <button

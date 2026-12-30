@@ -95,6 +95,15 @@ func testEngine(t *testing.T, remote map[string][]byte) (*Engine, *memoryFTP, in
 	return &Engine{DB: db, Client: ftp, RemoteRoot: "/site", BackupRoot: filepath.Join(t.TempDir(), "backups")}, ftp, 1, 1
 }
 
+// deployNow stands for a user who approves the review at once.
+func deployNow(ctx context.Context, e *Engine, project, connection int64, artifacts []Artifact) (int64, error) {
+	review, err := e.Prepare(ctx, artifacts)
+	if err != nil {
+		return 0, err
+	}
+	return e.Deploy(ctx, project, connection, review)
+}
+
 func TestDeployBacksUpBeforeReplacingAndRemovesStaleFiles(t *testing.T) {
 	engine, ftp, project, connection := testEngine(t, map[string][]byte{"/site/index.html": []byte("old"), "/site/obsolete.js": []byte("stale")})
 	engine.DeleteExtra = true
@@ -110,7 +119,7 @@ func TestDeployBacksUpBeforeReplacingAndRemovesStaleFiles(t *testing.T) {
 	if err := os.WriteFile(local, []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id, err := engine.Deploy(context.Background(), project, connection, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
+	id, err := deployNow(context.Background(), engine, project, connection, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +150,7 @@ func TestDeployDoesNotDeleteRemoteFilesWhenUploadFails(t *testing.T) {
 	ftp.failUpload = true
 	local := filepath.Join(t.TempDir(), "new.txt")
 	_ = os.WriteFile(local, []byte("new"), 0600)
-	_, err := engine.Deploy(context.Background(), p, c, []Artifact{{LocalPath: local, RelativePath: "new.txt"}})
+	_, err := deployNow(context.Background(), engine, p, c, []Artifact{{LocalPath: local, RelativePath: "new.txt"}})
 	if err == nil {
 		t.Fatal("expected upload failure")
 	}
@@ -155,7 +164,7 @@ func TestDeployReconcilesUploadWhoseReplyWasLost(t *testing.T) {
 	ftp.failUpload, ftp.failUploadAfterWrite = true, true
 	local := filepath.Join(t.TempDir(), "new.txt")
 	_ = os.WriteFile(local, []byte("new"), 0600)
-	if _, err := engine.Deploy(context.Background(), p, c, []Artifact{{LocalPath: local, RelativePath: "new.txt"}}); err != nil {
+	if _, err := deployNow(context.Background(), engine, p, c, []Artifact{{LocalPath: local, RelativePath: "new.txt"}}); err != nil {
 		t.Fatalf("successful upload should be reconciled: %v", err)
 	}
 	if string(ftp.files["/site/new.txt"]) != "new" {
@@ -168,7 +177,7 @@ func TestIISOfflineMarkerIsRemovedAfterDeployment(t *testing.T) {
 	engine.IISOfflinePage = "maintenance"
 	local := filepath.Join(t.TempDir(), "index.html")
 	_ = os.WriteFile(local, []byte("ok"), 0600)
-	if _, err := engine.Deploy(context.Background(), p, c, []Artifact{{LocalPath: local, RelativePath: "index.html"}}); err != nil {
+	if _, err := deployNow(context.Background(), engine, p, c, []Artifact{{LocalPath: local, RelativePath: "index.html"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := ftp.files["/site/app_offline.htm"]; ok {
@@ -261,7 +270,7 @@ func TestDeploymentBackupModesProtectExcludedFiles(t *testing.T) {
 			if err := os.WriteFile(local, []byte("new index"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			id, err := e.Deploy(context.Background(), project, conn, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
+			id, err := deployNow(context.Background(), e, project, conn, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -294,7 +303,7 @@ func TestWithoutBackupKeepsOriginalIfServerRejectsOverwrite(t *testing.T) {
 	if err := os.WriteFile(local, []byte("new index"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id, err := e.Deploy(context.Background(), project, conn, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
+	id, err := deployNow(context.Background(), e, project, conn, []Artifact{{LocalPath: local, RelativePath: "index.html"}})
 	if err == nil || !strings.Contains(err.Error(), "server must allow rename") {
 		t.Fatalf("expected an actionable overwrite error: %v", err)
 	}
@@ -317,7 +326,7 @@ func TestDeleteExtraKeepsProtectedFilesButUpdatesThem(t *testing.T) {
 	if err := os.WriteFile(local, []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id, err := engine.Deploy(context.Background(), project, connection, []Artifact{{LocalPath: local, RelativePath: "web.config"}})
+	id, err := deployNow(context.Background(), engine, project, connection, []Artifact{{LocalPath: local, RelativePath: "web.config"}})
 	if err != nil {
 		t.Fatal(err)
 	}

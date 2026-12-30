@@ -82,7 +82,7 @@ func TestRollbackRefusesConnectionThatPointsElsewhere(t *testing.T) {
 
 func TestLaterFailedBuildDoesNotBlockRollback(t *testing.T) {
 	s, _, id := failedRun(t)
-	later, err := s.DeployProject(context.Background(), "p", "live", Options{})
+	_, later, err := s.Prepare(context.Background(), "p", "live")
 	if err == nil || later <= id {
 		t.Fatalf("expected a later failed build: %d, %v", later, err)
 	}

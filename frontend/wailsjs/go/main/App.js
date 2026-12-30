@@ -38,6 +38,10 @@ export function DeleteRemoteEntry(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeleteRemoteEntry'](arg1, arg2, arg3);
 }
 
+export function DiscardReview(arg1) {
+  return window['go']['main']['App']['DiscardReview'](arg1);
+}
+
 export function DownloadSelection(arg1, arg2) {
   return window['go']['main']['App']['DownloadSelection'](arg1, arg2);
 }
@@ -78,6 +82,10 @@ export function GetPendingDeployments() {
   return window['go']['main']['App']['GetPendingDeployments']();
 }
 
+export function GetProductionRules(arg1) {
+  return window['go']['main']['App']['GetProductionRules'](arg1);
+}
+
 export function GetProjectDeployments(arg1, arg2) {
   return window['go']['main']['App']['GetProjectDeployments'](arg1, arg2);
 }
@@ -112,6 +120,10 @@ export function ListRemoteDirectory(arg1, arg2) {
 
 export function OpenBackupFolder(arg1) {
   return window['go']['main']['App']['OpenBackupFolder'](arg1);
+}
+
+export function PrepareDeploy(arg1, arg2) {
+  return window['go']['main']['App']['PrepareDeploy'](arg1, arg2);
 }
 
 export function QueueDownload(arg1, arg2, arg3, arg4) {
@@ -166,8 +178,12 @@ export function SelectFiles(arg1) {
   return window['go']['main']['App']['SelectFiles'](arg1);
 }
 
-export function StartDeploy(arg1, arg2, arg3) {
-  return window['go']['main']['App']['StartDeploy'](arg1, arg2, arg3);
+export function SetProductionException(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SetProductionException'](arg1, arg2, arg3);
+}
+
+export function StartDeploy(arg1, arg2) {
+  return window['go']['main']['App']['StartDeploy'](arg1, arg2);
 }
 
 export function TestConnection(arg1) {

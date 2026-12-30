@@ -1107,8 +1107,85 @@ progress {
 .progress > span:not(.ellipsis) {
   white-space: nowrap;
 }
-.review > .field {
-  max-width: 420px;
+.choices-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 18px;
+}
+.choices-row .field {
+  flex: 0 1 230px;
+}
+.choices-row .check {
+  padding-bottom: 5px;
+}
+.review .notice form {
+  margin-top: 6px;
+}
+.stages.short {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+}
+.stages.short .stage {
+  padding: 0;
+}
+.log.tail {
+  flex: none;
+  min-height: 90px;
+  border-radius: 8px;
+}
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-bottom: 6px;
+}
+.counts .input {
+  flex: 1 1 110px;
+}
+.count {
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: none;
+}
+.count:hover:not(:disabled) {
+  background: var(--hover);
+}
+.count[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+.count:disabled {
+  border-color: var(--line);
+  color: var(--text-soft);
+}
+.review-files th:not(:nth-child(2)) {
+  width: 1%;
+  white-space: nowrap;
+}
+/* The list scrolls together with the pane. */
+.review-files .grid th {
+  position: static;
+}
+.review-files .reason {
+  margin-left: 10px;
+  color: var(--text-soft);
+  font-family: var(--sans);
+}
+.confirm {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.confirm .input {
+  min-width: 0;
+  max-width: 220px;
+  flex: 1 1 110px;
 }
 .review ol {
   padding-left: 20px;
@@ -1121,7 +1198,9 @@ progress {
 }
 
 /* --- Dialogs, menus and messages -------------------------------------- */
+/* The direction stays while a closed dialog fades. */
 .dialog {
+  flex-direction: column;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 32px);
   padding: 0;
@@ -1141,7 +1220,6 @@ progress {
 }
 .dialog[open] {
   display: flex;
-  flex-direction: column;
   opacity: 1;
   pointer-events: auto;
   transform: none;
@@ -1267,6 +1345,10 @@ progress {
   flex-direction: column;
   gap: 6px;
   pointer-events: none;
+}
+/* A message must not cover the buttons that start a deployment. */
+#app:has(.pane-footer) .toasts {
+  bottom: 102px;
 }
 .toast {
   display: flex;

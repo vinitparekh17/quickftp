@@ -26,24 +26,44 @@ type Deployment struct {
 	// FirstRemoteWriteAt is set before the first change to the server, so a run
 	// without it is known to have changed nothing.
 	FirstRemoteWriteAt sql.NullTime
+	// Reviewed is nil for runs without an approved list of files.
+	Reviewed *ReviewedFiles
+	Source   SourceCommit
+	// Exceptions says why rules for production did not stop this run.
+	Exceptions string
+}
+
+// ReviewedFiles counts the files on the list that was approved before the run.
+type ReviewedFiles struct{ New, Replaced, Deleted, Kept int }
+
+// SourceCommit is the git commit a run was built from. Hash is empty if unknown.
+type SourceCommit struct {
+	Hash, Branch, Subject string
+	Dirty                 bool // there were changes that are not in the commit
 }
 
 const deploymentColumns = `d.id, d.project_id, d.connection_id, d.status, d.current_phase, d.backup_dir, d.error_message, d.started_at, d.finished_at,
-	d.host, d.port, d.protocol, d.username, d.remote_root, d.tls_verify, d.project_name, d.backup_mode, d.delete_extra, d.first_remote_write_at`
+	d.host, d.port, d.protocol, d.username, d.remote_root, d.tls_verify, d.project_name, d.backup_mode, d.delete_extra, d.first_remote_write_at,
+	d.files_new, d.files_replaced, d.files_deleted, d.files_kept, d.git_commit, d.git_branch, d.git_subject, d.git_dirty, d.exceptions`
 
 func scanDeployment(row interface{ Scan(...any) error }) (Deployment, error) {
 	var d Deployment
 	var host, protocol, username, root, projectName, backupMode sql.NullString
 	var port sql.NullInt64
 	var tlsVerify sql.NullBool
+	var added, replaced, deleted, kept sql.NullInt64
 	err := row.Scan(&d.ID, &d.ProjectID, &d.ConnectionID, &d.Status, &d.CurrentPhase, &d.BackupDir, &d.ErrorMessage, &d.StartedAt, &d.FinishedAt,
-		&host, &port, &protocol, &username, &root, &tlsVerify, &projectName, &backupMode, &d.DeleteExtra, &d.FirstRemoteWriteAt)
+		&host, &port, &protocol, &username, &root, &tlsVerify, &projectName, &backupMode, &d.DeleteExtra, &d.FirstRemoteWriteAt,
+		&added, &replaced, &deleted, &kept, &d.Source.Hash, &d.Source.Branch, &d.Source.Subject, &d.Source.Dirty, &d.Exceptions)
 	if err != nil {
 		return d, err
 	}
 	d.ProjectName, d.BackupMode = projectName.String, backupMode.String
 	if host.Valid {
 		d.Target = &RunTarget{Host: host.String, Port: int(port.Int64), Protocol: Protocol(protocol.String), Username: username.String, RemoteRoot: root.String, TLSVerify: tlsVerify.Bool}
+	}
+	if added.Valid {
+		d.Reviewed = &ReviewedFiles{New: int(added.Int64), Replaced: int(replaced.Int64), Deleted: int(deleted.Int64), Kept: int(kept.Int64)}
 	}
 	return d, nil
 }
@@ -91,6 +111,19 @@ func (db *DB) StartDeployment(projectID, connectionID int64, backupDir string) (
 	// Whatever was deployed together stays together. The run does not depend on it.
 	_ = db.LinkConnection(projectID, connectionID, true)
 	return res.LastInsertId()
+}
+
+// SetDeploymentSource records the commit a run was built from.
+func (db *DB) SetDeploymentSource(id int64, c SourceCommit) error {
+	_, err := db.Conn.Exec(`UPDATE deployments SET git_commit=?, git_branch=?, git_subject=?, git_dirty=? WHERE id=?`, c.Hash, c.Branch, c.Subject, c.Dirty, id)
+	return err
+}
+
+// SetDeploymentReview records the approved list and the exceptions that were used.
+func (db *DB) SetDeploymentReview(id int64, files ReviewedFiles, exceptions string) error {
+	_, err := db.Conn.Exec(`UPDATE deployments SET files_new=?, files_replaced=?, files_deleted=?, files_kept=?, exceptions=? WHERE id=? AND status='running'`,
+		files.New, files.Replaced, files.Deleted, files.Kept, exceptions, id)
+	return err
 }
 
 // SetDeploymentOptions records what the run was allowed to do.

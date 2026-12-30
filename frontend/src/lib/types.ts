@@ -53,6 +53,16 @@ export interface DeploymentDTO {
   targetRecorded?: boolean;
   backupMode?: string;
   deleteExtra?: boolean;
+  /** The files on the approved list. Older runs have none. */
+  reviewed?: {
+    new: number;
+    replaced: number;
+    deleted: number;
+    kept: number;
+  } | null;
+  commit?: CommitDTO;
+  /** Why rules for production did not stop this run, one per line. */
+  exceptions?: string;
   /** False only if the run is known to have changed nothing on the server. */
   changedServer?: boolean;
   /** Decided by the backend. rollbackBlocked explains a refusal. */
@@ -85,12 +95,56 @@ export interface DeploymentFileDTO {
   updatedAt: string;
 }
 
-export interface DeployOptions {
-  backupMode?: 'all' | 'none' | 'without_excluded';
+/** The git commit a build comes from. The hash is empty if it is unknown. */
+export interface CommitDTO {
+  hash: string;
+  branch: string;
+  subject: string;
+  dirty: boolean; // there were changes that are not in the commit
+}
+
+/** A prepared deployment. It has changed nothing on the server yet. */
+export interface ReviewDTO {
+  id: number;
+  projectId: number;
+  connectionId: number;
+  preparedAt: string;
+  files: ReviewFileDTO[];
+  commit: CommitDTO;
+  commitNote: string; // why there is no commit
+  /** What was different on the server when an earlier review was started. */
+  changes: string[];
+}
+
+export interface ReviewFileDTO {
+  path: string;
+  change: 'new' | 'replaced' | 'extra';
+  size: number;
+  serverSize: number;
+  modified: string;
+  /** Only extra files that no rule protects can be deleted. */
+  deletable: boolean;
+  protected: '' | 'keep' | 'excluded' | 'same_name';
+}
+
+/** What the user agreed to after seeing the review. */
+export interface ApprovalDTO {
+  backupMode: 'all' | 'none' | 'without_excluded';
   /** Delete server files that are not in the build. Needs a backup. */
   deleteExtra: boolean;
+  deletes: number; // files that were listed to be deleted
+  confirmedName: string; // typed by the user for production
   iisOfflinePage: string;
   iisShutdownDelay: number; // milliseconds
+}
+
+/** A rule for production that a connection breaks. */
+export interface ProductionRuleDTO {
+  key: 'no_backup' | 'plain_ftp' | 'unchecked_certificate';
+  text: string;
+  /** Empty as long as the rule stops deployments. */
+  reason: string;
+  recordedAt: string;
 }
 
 /** A question that must be answered before something happens. */

@@ -5,7 +5,7 @@
 // Real imports (uncomment when wailsjs bindings are generated):
 // import { GetConnections, SaveConnection, DeleteConnection, TestConnection,
 //          GetProjects, SaveProject, DeleteProject,
-//          StartDeploy, RollbackDeployment, GetDeploymentHistory,
+//          PrepareDeploy, StartDeploy, RollbackDeployment, GetDeploymentHistory,
 //          GetPendingDeployments, GetDeploymentFiles } from '../../wailsjs/go/main/App';
 // import { EventsOn } from '../../wailsjs/runtime/runtime';
 
@@ -15,19 +15,14 @@ import type {
   ProjectDTO,
   DeploymentDTO,
   DeploymentFileDTO,
-  DeployOptions,
+  ApprovalDTO,
+  ProductionRuleDTO,
+  ReviewDTO,
+  ReviewFileDTO,
   RemoteFileDTO,
   TransferDTO,
 } from './types';
-import {
-  beginDeploymentAttempt,
-  updateDeploymentAttempt,
-  deployLogs,
-  deployPhase,
-  deployStatus,
-  activeDeploymentId,
-  transfers,
-} from './stores';
+import { transfers } from './stores';
 
 declare global {
   interface Window {
@@ -542,147 +537,203 @@ export async function deleteProject(id: number): Promise<void> {
 // Deployment API
 // ============================================================
 
-export async function startDeploy(
-  projectName: string,
-  connectionName: string,
-  opts: DeployOptions
-): Promise<void> {
-  beginDeploymentAttempt(projectName, connectionName);
-  updateDeploymentAttempt({
-    backupMode: opts.backupMode ?? 'all',
-    deleteExtra: opts.deleteExtra && opts.backupMode !== 'none',
-  });
-  if (isWails) {
-    try {
-      await window.go.main.App.StartDeploy(projectName, connectionName, opts);
-    } catch (error: any) {
-      deployStatus.set('failed');
-      updateDeploymentAttempt({
-        status: 'failed',
-        errorMessage: error?.message || String(error),
-        finishedAt: new Date().toISOString(),
-      });
-      throw error;
-    }
-    return;
-  }
-  void simulateMockDeployment(projectName, connectionName);
-}
-
-async function simulateMockDeployment(
+/** Builds and compares. The result arrives as deploy:prepared. */
+export async function prepareDeploy(
   projectName: string,
   connectionName: string
-) {
-  // Mock deployment simulation
-  const deployId = ++mockDeploymentId;
-  mockCancelRequested = false;
-  activeDeploymentId.set(deployId);
-  updateDeploymentAttempt({ id: deployId });
-  deployStatus.set('running');
-  deployLogs.set([]);
-  deployPhase.set('build');
+): Promise<void> {
+  if (isWails)
+    return await window.go.main.App.PrepareDeploy(projectName, connectionName);
+  void mockPrepare(projectName, connectionName);
+}
 
-  const phases = ['build', 'backup', 'upload', 'verify_upload', 'complete'];
-  const logLines = [
-    { stream: 'stdout', line: `[deploy] Starting deployment #${deployId}` },
-    {
-      stream: 'stdout',
-      line: `[deploy] Project: ${projectName} → ${connectionName}`,
-    },
-    { stream: 'stdout', line: '[build] Running build command...' },
-    { stream: 'stdout', line: '[build] Compiling TypeScript...' },
-    { stream: 'stdout', line: '[build] Bundling with Webpack...' },
-    { stream: 'stdout', line: '[build] Build completed successfully (23.4s)' },
-    { stream: 'stdout', line: '[backup] Creating remote backup...' },
-    {
-      stream: 'stdout',
-      line: '[backup] Backed up 142 files to /backups/20241015',
-    },
-    { stream: 'stdout', line: '[upload] Uploading 38 files...' },
-    { stream: 'stdout', line: '[upload]   index.html (4.5 KB)' },
-    { stream: 'stdout', line: '[upload]   main.abc123.js (245.8 KB)' },
-    { stream: 'stdout', line: '[upload]   styles.def456.css (18.3 KB)' },
-    { stream: 'stdout', line: '[upload]   assets/logo.png (12.4 KB)' },
-    { stream: 'stdout', line: '[upload] Upload complete (38/38 files)' },
-    { stream: 'stdout', line: '[verify] Verifying deployed files...' },
-    { stream: 'stdout', line: '[verify] All checksums match' },
-    {
-      stream: 'stdout',
-      line: `[deploy] Deployment #${deployId} completed successfully ✓`,
-    },
+/** Carries out a review. Rejects if the backend does not accept the approval. */
+export async function startDeploy(
+  reviewId: number,
+  approval: ApprovalDTO
+): Promise<void> {
+  if (isWails) return await window.go.main.App.StartDeploy(reviewId, approval);
+  void mockDeploy(approval);
+}
+
+export async function discardReview(reviewId: number): Promise<void> {
+  if (isWails) return await window.go.main.App.DiscardReview(reviewId);
+}
+
+/** The rules a connection for production breaks. */
+export async function getProductionRules(
+  connectionId: number
+): Promise<ProductionRuleDTO[]> {
+  if (isWails) return await window.go.main.App.GetProductionRules(connectionId);
+  const connection = mockConnections.find((c) => c.id === connectionId);
+  if (connection?.environment !== 'prod') return [];
+  const rule = (key: ProductionRuleDTO['key'], text: string) => ({
+    key,
+    text,
+    reason: mockExceptions.get(`${connectionId}:${key}`) ?? '',
+    recordedAt: '2026-11-03T09:00:00Z',
+  });
+  return [
+    ...(connection.protocol === 'ftp'
+      ? [
+          rule(
+            'plain_ftp',
+            'plain FTP sends the password and all files unencrypted'
+          ),
+        ]
+      : []),
+    rule(
+      'no_backup',
+      'there is no backup, so the deployment could not be rolled back'
+    ),
   ];
+}
 
-  let phaseIdx = 0;
-  for (let i = 0; i < logLines.length; i++) {
-    await delay(400 + Math.random() * 300);
+/** Records why a rule may be broken; an empty reason removes the exception. */
+export async function setProductionException(
+  connectionId: number,
+  rule: string,
+  reason: string
+): Promise<ProductionRuleDTO[]> {
+  if (isWails)
+    return await window.go.main.App.SetProductionException(
+      connectionId,
+      rule,
+      reason
+    );
+  mockExceptions.set(`${connectionId}:${rule}`, reason);
+  return getProductionRules(connectionId);
+}
+
+const mockExceptions = new Map<string, string>();
+let mockReview: ReviewDTO | null = null;
+
+const emit = (name: string, data: unknown) =>
+  eventListeners.get(name)?.forEach((listener) => listener(data));
+
+/** Reports some work; false if it was cancelled. */
+async function mockWork(steps: [phase: string, line: string][]) {
+  mockCancelRequested = false;
+  for (const [phase, line] of steps) {
+    emit('deploy:phase', { phase });
+    emit('deploy:log', { stream: 'stdout', line });
+    await delay(350);
     if (mockCancelRequested) {
-      deployLogs.update((logs) => [
-        ...logs,
-        {
-          stream: 'stderr',
-          line: '[deploy] Cancelled after the current operation',
-        },
-      ]);
-      deployStatus.set('cancelled');
-      updateDeploymentAttempt({
-        status: 'cancelled',
-        cancelled: true,
-        finishedAt: new Date().toISOString(),
-      });
-      mockDeployments.unshift({
-        id: deployId,
-        projectId: mockProjects.find((p) => p.name === projectName)?.id ?? 0,
-        connectionId:
-          mockConnections.find((c) => c.name === connectionName)?.id ?? 0,
-        status: 'cancelled',
-        currentPhase: 'upload',
-        backupDir: '/backups/mock-cancelled',
-        errorMessage: 'Deployment cancelled by user',
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-      });
-      return;
-    }
-    deployLogs.update((logs) => [...logs, logLines[i]]);
-
-    // Advance phase
-    if (i === 5 && phaseIdx < phases.length) {
-      phaseIdx = 1;
-      deployPhase.set(phases[phaseIdx]);
-    }
-    if (i === 7 && phaseIdx < phases.length) {
-      phaseIdx = 2;
-      deployPhase.set(phases[phaseIdx]);
-    }
-    if (i === 13 && phaseIdx < phases.length) {
-      phaseIdx = 3;
-      deployPhase.set(phases[phaseIdx]);
-    }
-    if (i === 15 && phaseIdx < phases.length) {
-      phaseIdx = 4;
-      deployPhase.set(phases[phaseIdx]);
+      emit('deploy:cancelled', { deploymentId: 0, error: 'context canceled' });
+      return false;
     }
   }
+  return true;
+}
 
-  deployStatus.set('completed');
-  updateDeploymentAttempt({
-    status: 'completed',
-    currentPhase: 'done',
-    finishedAt: new Date().toISOString(),
+async function mockPrepare(project: string, connection: string) {
+  emit('deploy:started', { project, connection, preparing: true });
+  const done = await mockWork([
+    ['build', 'Building…'],
+    ['build', 'Initial chunk files | Names | Raw size'],
+    ['build', 'main-7KQ2XW.js | main | 245.81 kB'],
+    ['build', 'Application bundle generation complete. [8.412 seconds]'],
+    ['planning', 'Checking 38 build files'],
+    ['discover', 'Reading the server'],
+  ]);
+  if (!done) return;
+  const day = '2026-11-28T10:15:00Z';
+  const file = (
+    path: string,
+    change: ReviewFileDTO['change'],
+    size: number,
+    serverSize: number,
+    protection: ReviewFileDTO['protected'] = ''
+  ): ReviewFileDTO => ({
+    path,
+    change,
+    size,
+    serverSize,
+    modified: change === 'new' ? '' : day,
+    deletable: change === 'extra' && !protection,
+    protected: protection,
   });
+  mockReview = {
+    id: ++mockDeploymentId,
+    projectId: mockProjects.find((p) => p.name === project)?.id ?? 0,
+    connectionId: mockConnections.find((c) => c.name === connection)?.id ?? 0,
+    preparedAt: new Date().toISOString(),
+    files: [
+      file('assets/logo.svg', 'replaced', 5120, 5120),
+      file('assets/map.webp', 'new', 88_410, 0),
+      file('index.html', 'replaced', 4608, 4590),
+      file('main-7KQ2XW.js', 'new', 251_709, 0),
+      file('main-3FD81A.js', 'extra', 0, 249_004),
+      file('styles-Q1.css', 'replaced', 18_740, 18_122),
+      file('uploads/terms.pdf', 'extra', 0, 402_113),
+      file('web.config', 'extra', 0, 1290, 'keep'),
+    ],
+    commit: {
+      hash: '8f2c1ab94de07c55a1f0e2b7d3c6981a4be0f217',
+      branch: 'main',
+      subject: 'Show the map on the contact page',
+      dirty: false,
+    },
+    commitNote: '',
+    changes: [],
+  };
+  emit('deploy:prepared', mockReview);
+}
 
+async function mockDeploy(approval: ApprovalDTO) {
+  if (!mockReview) return;
+  const { projectId, connectionId, commit } = mockReview;
+  const project = mockProjects.find((p) => p.id === projectId);
+  const connection = mockConnections.find((c) => c.id === connectionId);
+  emit('deploy:started', {
+    project: project?.name,
+    connection: connection?.name,
+    preparing: false,
+    ...approval,
+  });
+  const done = await mockWork([
+    ['planning', 'Checking the build again'],
+    ['discover', 'Reading the server again'],
+    ['backup', 'Backup verified index.html (1/2, 4590 bytes)'],
+    ['upload', 'Uploading index.html (1/2, 4608 bytes)'],
+    ['verify_upload', 'Upload verified index.html (1/2, 4608/256317 bytes)'],
+    ['upload', 'Uploading main-7KQ2XW.js (2/2, 251709 bytes)'],
+    [
+      'verify_upload',
+      'Upload verified main-7KQ2XW.js (2/2, 256317/256317 bytes)',
+    ],
+    ['complete', 'Done'],
+  ]);
+  if (!done) return;
+  const now = new Date().toISOString();
   mockDeployments.unshift({
-    id: deployId,
-    projectId: mockProjects.find((p) => p.name === projectName)?.id ?? 0,
-    connectionId:
-      mockConnections.find((c) => c.name === connectionName)?.id ?? 0,
+    id: ++mockDeploymentId,
+    projectId,
+    projectName: project?.name,
+    projectType: project?.projectType,
+    connectionId,
+    connectionName: connection?.name,
+    connectionHost: connection?.host,
+    remoteRoot: connection?.remoteRoot,
+    buildCommand: project?.buildCommand,
+    outputRelPath: project?.outputRelPath,
     status: 'completed',
     currentPhase: 'done',
-    backupDir: '/backups/20241015_mock',
+    backupDir: approval.backupMode === 'none' ? '' : '/backups/mock',
+    backupMode: approval.backupMode,
+    deleteExtra: approval.deleteExtra,
+    reviewed: {
+      new: 2,
+      replaced: 3,
+      deleted: approval.deletes,
+      kept: 3 - approval.deletes,
+    },
+    commit,
     errorMessage: '',
-    startedAt: new Date().toISOString(),
-    finishedAt: new Date().toISOString(),
+    startedAt: now,
+    finishedAt: now,
   });
+  emit('deploy:complete', { deploymentId: mockDeploymentId });
 }
 
 export async function cancelDeploy(): Promise<void> {

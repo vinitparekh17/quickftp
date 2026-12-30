@@ -6,6 +6,9 @@ QuickFTP is a desktop deployment application designed for safely publishing Angu
 
 ## Key Features
 
+- **Review First**: Before anything is sent, you see every file that is new, replaced, deleted or kept. If the server changed after your review, the deployment stops before its first change.
+- **Protection for Production**: Publishing to production needs its name typed, and is blocked without a backup, over plain FTP or without a certificate check, unless you record an exception with a reason.
+- **Git Commit per Deployment**: Each run records the commit it was built from, and whether there were uncommitted changes.
 - **Safe, Multi-Stage Deployments**:
   1. **Planning**: Discovers build outputs and precomputes local SHA-256 digests.
   2. **Backup**: Downloads and verifies an isolated remote backup snapshot before touching any live files.
@@ -121,7 +124,7 @@ The main actions are in the menu, and those for one item are in the menu of its 
 
 ### 1. Managing Connections
 Choose **Connection → Add connection** (`Ctrl+Shift+N`):
-- **Environment**: Development, test or production. It is shown wherever the connection can be chosen. If it is not set, the review warns that the server may be a production server.
+- **Environment**: Development, test or production. It is shown wherever the connection can be chosen. If it is not set, the review warns that the server may be a production server, because the protection for production is off.
 - **Protocol**: Choose between **FTPS (recommended)** and unencrypted **FTP**.
 - **Host & Port**: Server hostname/IP and control port (default: 21).
 - **Credentials**: Username and password. Passwords are saved directly to the OS Credential Manager and are never displayed or stored in plain text.
@@ -154,7 +157,7 @@ Choose a backup mode when starting a deployment:
 - **All files, except those the project never publishes** skips the paths matched by
   those patterns. Other files are backed up as usual.
 
-Select a run in **History** to see its summary, files and log. Deployment records are created before building, so build failures also retain a run ID and diagnostics. Historical text logs are paginated and can be deleted per run or all at once (**Tools → Delete all deployment logs**); deleting text logs does not remove deployment records, rollback journals, or backups.
+Select a run in **History** to see its summary, files and log. A run is recorded when you start it; a build that fails is recorded too, with its output. The summary shows the commit, the approved number of files and any exception for production. Historical text logs are paginated and can be deleted per run or all at once (**Tools → Delete all deployment logs**); deleting text logs does not remove deployment records, rollback journals, or backups.
 
 Browse, upload, download and delete files on a server in the **Server files** tab (`Ctrl+B`). Deleting there makes no backup. Uploads and downloads appear under **Transfers** at the bottom, grouped by batch, where you also answer what to do if a file already exists. **Clear finished** removes finished entries from that list and keeps queued, running and waiting ones.
 
@@ -163,15 +166,26 @@ For a first .NET deployment, leave include patterns empty to publish the complet
 Directory uploads validate files first, persist queue admission once, emit one queue-update event, and use a bounded number of workers. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployment SHA-256 verification remains unchanged.
 
 ### 3. Running a Deployment
-1. Choose the project, check the connection next to it, then choose **Review deployment…** (`Ctrl+Shift+D`). Nothing is sent to the server yet.
-2. Check the target, the backup and whether other server files may be deleted.
-3. *(Optional)* For ASP.NET Core on IIS, tick **Take the site offline while files are replaced**.
-4. Choose **Start deployment**.
-5. Follow the steps and the file count in the detail pane, or the output with `Ctrl+J`. The bar at the top shows the running target and **Cancel deployment**.
+1. Choose the project, check the connection next to it, then choose **Review deployment…** (`Ctrl+Shift+D`).
+2. Choose **Prepare**. QuickFTP builds the project, reads the server and lists every file as new, replaced, deleted or kept. The server is not changed. A cancelled preparation leaves no run; a failed one is kept in the history with its output.
+3. Check the list and choose the backup. Tick **Delete server files that are not in this build** only if the files marked as deleted may go.
+4. *(Optional)* For ASP.NET Core on IIS, tick **Take the site offline while files are replaced**.
+5. For production, type the name of the connection. Then choose **Start deployment**. Follow the steps and the file count in the detail pane, or the output with `Ctrl+J`. The bar at the top shows the running target and **Cancel deployment**.
 6. Failed, cancelled and interrupted deployments offer **Roll back…** when a verified snapshot is available. If not, the run says why. Rollback is refused when:
    - the run changed nothing on the server, for example because the build failed;
    - the connection now points to another host, port, folder or user than the run used;
    - a later run changed the same server folder and was not rolled back itself.
+
+**When a deployment stops because something changed:** right before the start, the build and the server are compared with your list again. Nothing is written if
+
+- a file on the server was added or removed, or a file that would be replaced or deleted has another size or time. You get the new list and decide again;
+- a build file changed, or the project or the connection was edited. Prepare again then.
+
+Files that a rule of the project protects are ignored in this comparison. If visitors upload files all the time, add that folder to **Never delete these files on the server**. After the backup, the files that will be replaced or deleted are compared once more.
+
+**Production rules:** an exception belongs to one connection and one server. If the connection moves to another host or port, you have to decide again. The reason is saved with every run that uses it, and **Remove exception** ends it.
+
+**Azure App Service:** if the server refuses the login or a file, the message names the usual causes: FTP publishing is switched off, or the site runs from a read-only package.
 
 Transient staging upload failures (including FTP 426) are checked against the remote SHA-256 before recovery. A complete staging file is accepted; a confirmed missing or mismatched staging file permits up to three upload attempts. If remote verification cannot establish the outcome, deployment stops and reports both errors. Live targets are promoted only after staging verification.
 

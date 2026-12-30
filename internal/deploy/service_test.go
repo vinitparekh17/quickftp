@@ -12,7 +12,7 @@ type testCredentials struct{}
 func (testCredentials) GetPassword(string) (string, error)        { return "test", nil }
 func (testCredentials) SavePassword(string, string, string) error { return nil }
 func (testCredentials) DeletePassword(string) error               { return nil }
-func TestBuildFailureHasProjectDeploymentRecordAndLogs(t *testing.T) {
+func TestBuildFailureIsRecordedAsRun(t *testing.T) {
 	db, err := storage.OpenDB(filepath.Join(t.TempDir(), "service.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -27,25 +27,23 @@ func TestBuildFailureHasProjectDeploymentRecordAndLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var started int64
+	var lines []string
 	service := Service{DB: db, Credentials: testCredentials{}, BackupRoot: t.TempDir(), DeploymentStarted: func(id int64) { started = id }}
-	service.BuildLog = func(stream, line string) {
-		if started == 0 {
-			t.Error("build ran before durable record")
+	service.BuildLog = func(_, line string) {
+		if started != 0 {
+			t.Error("a run was recorded before the build had failed")
 		}
-		if err := db.AppendDeploymentLog(started, stream, line); err != nil {
-			t.Error(err)
-		}
+		lines = append(lines, line)
 	}
-	id, err := service.DeployProject(context.Background(), "p", "c", Options{})
-	if err == nil || id == 0 || id != started {
+	review, id, err := service.Prepare(context.Background(), "p", "c")
+	if err == nil || review != nil || id == 0 || id != started {
 		t.Fatalf("build failure missing run identity: %d, %d, %v", id, started, err)
 	}
 	record, err := db.GetDeployment(id)
-	if err != nil || record.ProjectID != project.ID || record.Status != "failed" || record.BackupDir != "" {
+	if err != nil || record.ProjectID != project.ID || record.Status != "failed" || record.CurrentPhase != "build" || record.BackupDir != "" || record.FirstRemoteWriteAt.Valid {
 		t.Fatalf("invalid failed build record: %+v, %v", record, err)
 	}
-	logs, err := db.DeploymentLogs(id, 0, 50)
-	if err != nil || logs.Total == 0 {
-		t.Fatalf("build diagnostics not retained: %+v, %v", logs, err)
+	if len(lines) == 0 {
+		t.Fatal("build output was lost")
 	}
 }

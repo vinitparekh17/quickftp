@@ -22,6 +22,8 @@ export function DeleteRemoteEntries(arg1:number,arg2:Array<main.RemoteDeleteItem
 
 export function DeleteRemoteEntry(arg1:number,arg2:string,arg3:boolean):Promise<void>;
 
+export function DiscardReview(arg1:number):Promise<void>;
+
 export function DownloadSelection(arg1:number,arg2:Array<main.DownloadSelectionItem>):Promise<main.DownloadSelectionResult>;
 
 export function ExportData():Promise<boolean>;
@@ -42,6 +44,8 @@ export function GetLatestDeployments():Promise<Array<main.DeploymentDTO>>;
 
 export function GetPendingDeployments():Promise<Array<main.DeploymentDTO>>;
 
+export function GetProductionRules(arg1:number):Promise<Array<main.ProductionRuleDTO>>;
+
 export function GetProjectDeployments(arg1:number,arg2:number):Promise<Array<main.DeploymentDTO>>;
 
 export function GetProjects():Promise<Array<main.ProjectDTO>>;
@@ -59,6 +63,8 @@ export function LinkConnection(arg1:number,arg2:number,arg3:boolean):Promise<voi
 export function ListRemoteDirectory(arg1:number,arg2:string):Promise<Array<transfer.RemoteFile>>;
 
 export function OpenBackupFolder(arg1:number):Promise<void>;
+
+export function PrepareDeploy(arg1:string,arg2:string):Promise<void>;
 
 export function QueueDownload(arg1:number,arg2:string,arg3:string,arg4:number):Promise<transfer.Activity>;
 
@@ -86,6 +92,8 @@ export function SelectDirectory(arg1:string):Promise<string>;
 
 export function SelectFiles(arg1:string):Promise<Array<string>>;
 
-export function StartDeploy(arg1:string,arg2:string,arg3:main.DeployOptions):Promise<void>;
+export function SetProductionException(arg1:number,arg2:string,arg3:string):Promise<Array<main.ProductionRuleDTO>>;
+
+export function StartDeploy(arg1:number,arg2:main.ApprovalDTO):Promise<void>;
 
 export function TestConnection(arg1:main.ConnectionDTO):Promise<void>;

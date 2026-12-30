@@ -1,4 +1,5 @@
 // Keeps the stores up to date with what the backend reports.
+import { tick } from 'svelte';
 import { get } from 'svelte/store';
 import {
   activeDeploymentId,
@@ -8,12 +9,28 @@ import {
   deployLogs,
   deployPhase,
   deployStatus,
+  prepared,
+  preparing,
   transfers,
   updateDeploymentAttempt,
 } from './stores';
-import type { TransferDTO } from './types';
+import type { ReviewDTO, TransferDTO } from './types';
 import { getTransfers, onEvent } from './wailsjs';
-import { loadProfiles, loadRuns } from './workspace';
+import {
+  focusPane,
+  loadProfiles,
+  loadRuns,
+  reviewing,
+  selectedConnectionId,
+  selectedProjectId,
+  showLiveRun,
+} from './workspace';
+
+/** The work has ended, so another target can be chosen again. */
+function finish(status: 'idle' | 'completed' | 'failed' | 'cancelled') {
+  preparing.set(false);
+  deployStatus.set(status);
+}
 
 export function connectEvents(): () => void {
   const stops: (() => void)[] = [];
@@ -49,11 +66,43 @@ export function connectEvents(): () => void {
   stops.push(
     onEvent(
       'deploy:started',
-      (data: { project: string; connection: string }) => {
-        if (get(deployStatus) !== 'running')
-          beginDeploymentAttempt(data.project, data.connection);
+      (data: {
+        project: string;
+        connection: string;
+        preparing: boolean;
+        backupMode?: string;
+        deleteExtra?: boolean;
+      }) => {
+        beginDeploymentAttempt(data.project, data.connection, data.preparing);
+        if (data.preparing) return;
+        updateDeploymentAttempt({
+          backupMode: data.backupMode || 'all',
+          deleteExtra: data.deleteExtra,
+        });
+        if (get(reviewing)) showLiveRun();
       }
     )
+  );
+
+  stops.push(
+    onEvent('deploy:prepared', (review: ReviewDTO) => {
+      finish('idle');
+      updateDeploymentAttempt({ status: 'prepared' });
+      prepared.set(review);
+      const changed = review.changes.length > 0;
+      if (changed) {
+        // The run that was started has ended without a change.
+        selectedProjectId.set(review.projectId);
+        selectedConnectionId.set(review.connectionId);
+        reviewing.set(true);
+      } else if (!get(reviewing))
+        addToast('success', 'The deployment is prepared. Review it to start.');
+      // The button that had the focus is gone.
+      if (get(reviewing))
+        void tick().then(
+          () => document.activeElement === document.body && focusPane('detail')
+        );
+    })
   );
 
   stops.push(
@@ -80,7 +129,7 @@ export function connectEvents(): () => void {
         currentPhase: 'done',
         finishedAt: new Date().toISOString(),
       });
-      deployStatus.set('completed');
+      finish('completed');
       deployPhase.set('done');
       activeDeploymentId.set(data.deploymentId);
       addToast('success', `Deployment #${data.deploymentId} completed`);
@@ -96,8 +145,11 @@ export function connectEvents(): () => void {
         errorMessage: data.error,
         finishedAt: new Date().toISOString(),
       });
-      deployStatus.set('failed');
+      // A failed preparation is explained by its run, which has the output.
+      const show = get(preparing) && get(reviewing) && data.deploymentId > 0;
+      finish('failed');
       activeDeploymentId.set(data.deploymentId);
+      if (show) showLiveRun();
       const stamp = new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
@@ -129,13 +181,13 @@ export function connectEvents(): () => void {
           errorMessage: data.error,
           finishedAt: new Date().toISOString(),
         });
-        deployStatus.set('cancelled');
+        finish('cancelled');
         activeDeploymentId.set(data.deploymentId || null);
         addToast(
           'info',
           data.deploymentId
             ? `Deployment #${data.deploymentId} cancelled`
-            : 'Deployment cancelled before the remote transfer began.'
+            : 'Cancelled. Nothing was changed on the server.'
         );
         void loadRuns();
       }

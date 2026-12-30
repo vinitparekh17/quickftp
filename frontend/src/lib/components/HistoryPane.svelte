@@ -12,6 +12,7 @@
     activeDeploymentId,
     connections,
     deployStatus,
+    preparing,
     rollingBackId,
   } from '../stores';
   import type { DeploymentDTO } from '../types';
@@ -53,9 +54,11 @@
       $deployStatus === 'running',
       $rollingBackId
     );
-  /** A new attempt is not in the database until its build is done, but belongs on top. */
+  /** A run that was just started is not in the database yet, but belongs on top. */
   const all = $derived([
     ...($activeDeployment &&
+    ($activeDeployment.id > 0 ||
+      ($deployStatus === 'running' && !$preparing)) &&
     !$historyRuns.some((run) => run.id === $activeDeployment?.id)
       ? runsInScope(
           [$activeDeployment],

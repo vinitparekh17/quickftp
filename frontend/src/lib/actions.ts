@@ -8,6 +8,8 @@ import {
   deployLogs,
   deployStatus,
   pendingDeployments,
+  prepared,
+  preparing,
   projects,
   rollingBackId,
 } from './stores';
@@ -18,6 +20,7 @@ import {
   closeInterruptedDeployment,
   deleteConnection,
   deleteProject,
+  discardReview,
   exportData,
   importData,
   linkConnection,
@@ -41,6 +44,7 @@ import {
   selectedProject,
   selectedProjectId,
   selectProject,
+  showLiveRun,
   type MenuItem,
   type PickerName,
 } from './workspace';
@@ -149,6 +153,10 @@ export async function testLogin(connection: ConnectionDTO) {
 }
 
 export function review(projectId?: number, connectionId?: number) {
+  if (get(preparing)) {
+    showLiveRun();
+    return focusPane('detail');
+  }
   if (projectId) void selectProject(projectId);
   if (connectionId) selectConnection(connectionId);
   if (get(deployStatus) === 'running')
@@ -156,6 +164,15 @@ export function review(projectId?: number, connectionId?: number) {
   if (!get(selectedProject)) return choose('project');
   if (!get(selectedConnection)) return choose('connection');
   reviewing.set(true);
+  focusPane('detail');
+}
+
+/** Leaves the review. What was prepared must be prepared again after that. */
+export function closeReview() {
+  const waiting = get(prepared);
+  if (waiting) void discardReview(waiting.id).catch(() => {});
+  prepared.set(null);
+  reviewing.set(false);
   focusPane('detail');
 }
 
@@ -169,7 +186,8 @@ export function browseServer() {
 export async function cancelRun() {
   if (get(deployStatus) !== 'running')
     return addToast('info', 'No deployment is running.');
-  if (await attempt('Could not cancel', cancelDeploy))
+  const onlyPrepares = get(preparing);
+  if ((await attempt('Could not cancel', cancelDeploy)) && !onlyPrepares)
     addToast(
       'info',
       'Stopping. A file that is being replaced right now is finished first.'

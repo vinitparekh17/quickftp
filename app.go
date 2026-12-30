@@ -86,6 +86,11 @@ type DeploymentDTO struct {
 	TargetRecorded bool   `json:"targetRecorded"`
 	BackupMode     string `json:"backupMode"`
 	DeleteExtra    bool   `json:"deleteExtra"`
+	// Reviewed counts the files on the approved list; null for older runs.
+	Reviewed *ReviewedDTO `json:"reviewed"`
+	Commit   CommitDTO    `json:"commit"`
+	// Exceptions says why rules for production did not stop this run, one per line.
+	Exceptions string `json:"exceptions"`
 	// ChangedServer is false only if the run is known to have changed nothing.
 	ChangedServer bool `json:"changedServer"`
 
@@ -107,14 +112,6 @@ type DeploymentFileDTO struct {
 	SHA256Local  string `json:"sha256Local"`
 	ErrorDetail  string `json:"errorDetail"`
 	UpdatedAt    string `json:"updatedAt"`
-}
-
-// DeployOptions carries optional settings the frontend passes to StartDeploy.
-type DeployOptions struct {
-	BackupMode       transfer.BackupMode `json:"backupMode"`
-	DeleteExtra      bool                `json:"deleteExtra"`
-	IISOfflinePage   string              `json:"iisOfflinePage"`
-	IISShutdownDelay int                 `json:"iisShutdownDelay"` // milliseconds
 }
 
 type SettingsDTO struct {
@@ -140,7 +137,10 @@ type App struct {
 	service         *deploy.Service
 	deployMu        sync.Mutex
 	deployCancel    context.CancelFunc
-	activeRun       atomic.Int64 // deployment being built, transferred or rolled back now
+	activeRun       atomic.Int64 // deployment being transferred or rolled back now
+	preparing       bool         // the active work only builds and reads, guarded by deployMu
+	reviewed        *reviewedDeployment
+	reviewID        int64
 	settingsPath    string
 	activity        *transfer.ActivityManager
 	gate            *transfer.Gate
@@ -238,8 +238,11 @@ func (a *App) beforeClose(ctx context.Context) bool {
 // closeWarning describes the work that closing would stop, or returns "".
 func (a *App) closeWarning() string {
 	a.deployMu.Lock()
-	deploying := a.deployCancel != nil
+	deploying, preparing := a.deployCancel != nil, a.preparing
 	a.deployMu.Unlock()
+	if preparing {
+		return "A deployment is being prepared. Closing stops the build. Nothing has been changed on the server.\n\nClose anyway?"
+	}
 	if deploying {
 		return "A deployment or rollback is running. Closing stops it and may leave a mix of old and new files on the server. If the run has a backup, you can roll it back the next time you start QuickFTP.\n\nClose anyway?"
 	}
@@ -547,83 +550,6 @@ func (a *App) DeleteProject(id int64) error {
 // ---------------------------------------------------------------------------
 // Deployment operations
 // ---------------------------------------------------------------------------
-
-// StartDeploy kicks off a deployment in a background goroutine and emits events.
-func (a *App) StartDeploy(projectName, connectionName string, opts DeployOptions) error {
-	a.deployMu.Lock()
-	if a.closing || a.deployCancel != nil {
-		a.deployMu.Unlock()
-		return fmt.Errorf("a deployment is already running")
-	}
-	deployCtx, cancel := context.WithCancel(a.ctx)
-	a.deployCancel = cancel
-	a.deployWorkers.Add(1)
-	service := *a.service
-	a.deployMu.Unlock()
-
-	var runID atomic.Int64
-	recordLog := func(stream, line string) {
-		id := runID.Load()
-		if id > 0 {
-			if err := a.db.AppendDeploymentLog(id, stream, line); err != nil {
-				wailsRuntime.LogError(a.ctx, "Could not persist deployment log: "+err.Error())
-			}
-		}
-		wailsRuntime.EventsEmit(a.ctx, "deploy:log", map[string]interface{}{"deploymentId": id, "stream": stream, "line": line})
-	}
-	service.BuildLog = recordLog
-	service.TransferLog = recordLog
-	service.DeploymentStarted = func(id int64) {
-		runID.Store(id)
-		a.activeRun.Store(id)
-		wailsRuntime.EventsEmit(a.ctx, "deploy:recorded", map[string]interface{}{"deploymentId": id})
-	}
-	service.PhaseLog = func(phase string) {
-		wailsRuntime.EventsEmit(a.ctx, "deploy:phase", map[string]interface{}{"phase": phase})
-	}
-
-	deployOpts := deploy.Options{
-		BackupMode:       opts.BackupMode,
-		DeleteExtra:      opts.DeleteExtra,
-		IISOfflinePage:   opts.IISOfflinePage,
-		IISShutdownDelay: time.Duration(opts.IISShutdownDelay) * time.Millisecond,
-	}
-
-	go func() {
-		defer a.deployWorkers.Done()
-		defer func() {
-			cancel()
-			a.activeRun.Store(0)
-			a.deployMu.Lock()
-			a.deployCancel = nil
-			a.deployMu.Unlock()
-		}()
-		wailsRuntime.EventsEmit(a.ctx, "deploy:started", map[string]string{
-			"project":    projectName,
-			"connection": connectionName,
-		})
-
-		deploymentID, err := service.DeployProject(deployCtx, projectName, connectionName, deployOpts)
-		if err != nil {
-			recordLog("stderr", err.Error())
-			event := "deploy:error"
-			if deployCtx.Err() == context.Canceled {
-				event = "deploy:cancelled"
-			}
-			wailsRuntime.EventsEmit(a.ctx, event, map[string]interface{}{
-				"deploymentId": deploymentID,
-				"error":        err.Error(),
-			})
-			return
-		}
-
-		wailsRuntime.EventsEmit(a.ctx, "deploy:complete", map[string]interface{}{
-			"deploymentId": deploymentID,
-		})
-	}()
-
-	return nil
-}
 
 // CancelDeploy requests cancellation of the active deployment.
 func (a *App) CancelDeploy() error {
@@ -1175,6 +1101,12 @@ func (a *App) deploymentToDTO(d storage.Deployment) DeploymentDTO {
 
 		BackupMode:    d.BackupMode,
 		ChangedServer: d.FirstRemoteWriteAt.Valid,
+	}
+
+	dto.Commit, dto.Exceptions = CommitDTO(d.Source), d.Exceptions
+	if d.Reviewed != nil {
+		counts := ReviewedDTO(*d.Reviewed)
+		dto.Reviewed = &counts
 	}
 
 	if a.db != nil {

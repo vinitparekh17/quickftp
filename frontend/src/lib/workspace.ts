@@ -9,8 +9,11 @@ import {
   addToast,
   connections,
   deploymentHistory,
+  deployStatus,
   latestDeployments,
   pendingDeployments,
+  prepared,
+  preparing,
   projects,
 } from './stores';
 import type { DeploymentDTO, Question } from './types';
@@ -271,9 +274,14 @@ export function showRun(run: DeploymentDTO) {
 
 export function showLiveRun() {
   const live = get(activeDeployment);
-  if (!live) return addToast('info', 'No deployment has run since the start.');
+  const running = get(deployStatus) === 'running';
+  const waiting = get(preparing) || (live?.id === 0 && get(prepared) !== null);
+  if (!live || (live.id === 0 && !running && !waiting))
+    return addToast('info', 'No deployment has run since the start.');
   if (live.projectId) selectedProjectId.set(live.projectId);
   if (live.connectionId) selectedConnectionId.set(live.connectionId);
+  // It is not a run yet, so it shows in the review.
+  if (waiting) return reviewing.set(true);
   selectedRunId.set(0);
   reviewing.set(false);
   detailTab.set('summary');

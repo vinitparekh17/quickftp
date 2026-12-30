@@ -1,5 +1,45 @@
 export namespace main {
 	
+	export class ApprovalDTO {
+	    backupMode: string;
+	    deleteExtra: boolean;
+	    deletes: number;
+	    confirmedName: string;
+	    iisOfflinePage: string;
+	    iisShutdownDelay: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ApprovalDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.backupMode = source["backupMode"];
+	        this.deleteExtra = source["deleteExtra"];
+	        this.deletes = source["deletes"];
+	        this.confirmedName = source["confirmedName"];
+	        this.iisOfflinePage = source["iisOfflinePage"];
+	        this.iisShutdownDelay = source["iisShutdownDelay"];
+	    }
+	}
+	export class CommitDTO {
+	    hash: string;
+	    branch: string;
+	    subject: string;
+	    dirty: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new CommitDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hash = source["hash"];
+	        this.branch = source["branch"];
+	        this.subject = source["subject"];
+	        this.dirty = source["dirty"];
+	    }
+	}
 	export class ConnectionDTO {
 	    id: number;
 	    name: string;
@@ -36,22 +76,22 @@ export namespace main {
 	        this.lastCheckError = source["lastCheckError"];
 	    }
 	}
-	export class DeployOptions {
-	    backupMode: string;
-	    deleteExtra: boolean;
-	    iisOfflinePage: string;
-	    iisShutdownDelay: number;
+	export class ReviewedDTO {
+	    new: number;
+	    replaced: number;
+	    deleted: number;
+	    kept: number;
 	
 	    static createFrom(source: any = {}) {
-	        return new DeployOptions(source);
+	        return new ReviewedDTO(source);
 	    }
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.backupMode = source["backupMode"];
-	        this.deleteExtra = source["deleteExtra"];
-	        this.iisOfflinePage = source["iisOfflinePage"];
-	        this.iisShutdownDelay = source["iisShutdownDelay"];
+	        this.new = source["new"];
+	        this.replaced = source["replaced"];
+	        this.deleted = source["deleted"];
+	        this.kept = source["kept"];
 	    }
 	}
 	export class DeploymentDTO {
@@ -76,6 +116,9 @@ export namespace main {
 	    targetRecorded: boolean;
 	    backupMode: string;
 	    deleteExtra: boolean;
+	    reviewed?: ReviewedDTO;
+	    commit: CommitDTO;
+	    exceptions: string;
 	    changedServer: boolean;
 	    canRollBack: boolean;
 	    rollbackBlocked: string;
@@ -109,12 +152,33 @@ export namespace main {
 	        this.targetRecorded = source["targetRecorded"];
 	        this.backupMode = source["backupMode"];
 	        this.deleteExtra = source["deleteExtra"];
+	        this.reviewed = this.convertValues(source["reviewed"], ReviewedDTO);
+	        this.commit = this.convertValues(source["commit"], CommitDTO);
+	        this.exceptions = source["exceptions"];
 	        this.changedServer = source["changedServer"];
 	        this.canRollBack = source["canRollBack"];
 	        this.rollbackBlocked = source["rollbackBlocked"];
 	        this.rollbackStatus = source["rollbackStatus"];
 	        this.rollbackError = source["rollbackError"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class DeploymentFileDTO {
 	    id: number;
@@ -190,6 +254,24 @@ export namespace main {
 	        this.skipped = source["skipped"];
 	    }
 	}
+	export class ProductionRuleDTO {
+	    key: string;
+	    text: string;
+	    reason: string;
+	    recordedAt: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProductionRuleDTO(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.text = source["text"];
+	        this.reason = source["reason"];
+	        this.recordedAt = source["recordedAt"];
+	    }
+	}
 	export class ProjectDTO {
 	    id: number;
 	    name: string;
@@ -230,6 +312,7 @@ export namespace main {
 	        this.isDir = source["isDir"];
 	    }
 	}
+	
 	export class SettingsDTO {
 	    backupDir: string;
 	    downloadDir: string;

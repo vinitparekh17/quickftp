@@ -10,6 +10,7 @@
     skippedStages,
   } from '../deploymentUtils';
   import type { IconName } from '../icons';
+  import { approvedText, commitText } from '../reviewList';
   import {
     activeDeploymentId,
     deployLogs,
@@ -196,6 +197,24 @@
         {run.buildCommand || 'No build command'}, output {run.outputRelPath ||
           '.'}
       </dd>
+      {#if run.commit?.hash}
+        <dt>Commit</dt>
+        <dd class="selectable" title={run.commit.hash}>
+          {commitText(run.commit)}
+          {#if run.commit.subject}<span class="hint">{run.commit.subject}</span
+            >{/if}
+        </dd>
+      {/if}
+      {#if run.reviewed}
+        <dt>Approved</dt>
+        <dd>{approvedText(run.reviewed)}</dd>
+      {/if}
+      {#if run.exceptions}
+        <dt>Exception</dt>
+        <dd class="selectable">
+          {#each run.exceptions.split('\n') as line}<p>{line}</p>{/each}
+        </dd>
+      {/if}
       <dt>Backup</dt>
       <dd>
         {#if run.backupDir}

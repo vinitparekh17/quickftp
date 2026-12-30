@@ -72,12 +72,14 @@ type Engine struct {
 	OnFileTransfer   func(deploymentID int64, connectionID int64, connectionName, remote, local string, total, bytes int64, status, detail string)
 }
 
-func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, artifacts []Artifact) (deploymentID int64, retErr error) {
+// Deploy carries out a review made by Prepare or Recheck. The caller has shown it
+// to the user, except in tests.
+func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, review *Review) (deploymentID int64, retErr error) {
 	if e.DB == nil || e.Client == nil {
 		return 0, errors.New("deployment engine requires database and transfer client")
 	}
-	if len(artifacts) == 0 {
-		return 0, errors.New("no deployment artifacts selected")
+	if review == nil || len(review.files) == 0 {
+		return 0, errors.New("a deployment needs a review of its files")
 	}
 	switch e.BackupMode {
 	case "", BackupEverything, BackupWithoutExcluded, WithoutBackup:
@@ -147,72 +149,35 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 		return id, cause
 	}
 
-	seen := make(map[string]bool, len(artifacts))
-	files := make([]prepared, len(artifacts))
+	files := review.files
+	seen := make(map[string]bool, len(files))
 	var totalBytes int64
-	for i, a := range artifacts {
-		rel, err := safeRelative(a.RelativePath)
-		if err != nil {
-			return fail("planning", err)
-		}
-		if seen[rel] {
-			return fail("planning", fmt.Errorf("duplicate artifact path %q", rel))
-		}
-		seen[rel] = true
-		// Use Lstat so symlinks are rejected rather than followed outside the project root.
-		info, err := os.Lstat(a.LocalPath)
-		if err != nil {
-			return fail("planning", fmt.Errorf("stat artifact %s: %w", rel, err))
-		}
-		if !info.Mode().IsRegular() {
-			return fail("planning", fmt.Errorf("artifact %s is not a regular file", rel))
-		}
-		digest, size, err := hashFile(a.LocalPath)
-		if err != nil {
-			return fail("planning", err)
-		}
-		files[i] = prepared{Artifact: a, relative: rel, digest: digest, size: size}
-		totalBytes += size
+	for _, f := range files {
+		seen[f.relative] = true
+		totalBytes += f.size
 	}
-
-	// Snapshot every currently deployed file before touching the remote tree.
-	e.setPhase(id, "discover")
-	remote, err := e.Client.List(ctx, e.RemoteRoot)
-	if err != nil {
-		return fail("backup", fmt.Errorf("list remote root: %w", err))
+	planned := make(map[string]PlannedFile, len(review.Files))
+	for _, f := range review.Files {
+		planned[f.Path] = f
 	}
-
 	type remoteEntry struct {
 		RemoteFile
-		relative       string
-		excluded, keep bool
+		relative string
+		excluded bool
 	}
-	remoteFiles := make([]remoteEntry, 0, len(remote))
-	existing := make(map[string]bool, len(remote))
+	remoteFiles := make([]remoteEntry, 0, len(review.remote))
+	existing := make(map[string]bool, len(review.remote))
 	backupTotal := 0
-	for _, rf := range remote {
-		if rf.IsDir {
-			continue
-		}
+	for _, rf := range review.remote {
 		rel, err := remoteRelative(e.RemoteRoot, rf.Path)
 		if err != nil {
 			return fail("discover", err)
 		}
-		excluded := false
-		if e.Excluded != nil {
-			excluded, err = e.Excluded(rel)
-			if err != nil {
-				return fail("discover", err)
-			}
+		excluded, _, err := e.rules(rel)
+		if err != nil {
+			return fail("discover", err)
 		}
-		keep := false
-		if e.Keep != nil {
-			keep, err = e.Keep(rel)
-			if err != nil {
-				return fail("discover", err)
-			}
-		}
-		remoteFiles = append(remoteFiles, remoteEntry{rf, rel, excluded, keep})
+		remoteFiles = append(remoteFiles, remoteEntry{rf, rel, excluded})
 		existing[rel] = true
 		if !skipBackup && !(excluded && e.BackupMode == BackupWithoutExcluded) {
 			backupTotal++
@@ -275,6 +240,12 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 	}
 	if err := ctx.Err(); err != nil {
 		return fail("backup", err)
+	}
+	// A backup can take minutes. Without one, the listing is only seconds old.
+	if !skipBackup {
+		if err := e.checkAfterBackup(ctx, review, deleteExtra); err != nil {
+			return fail("backup", err)
+		}
 	}
 
 	if e.IISOfflinePage != "" {
@@ -385,7 +356,7 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, arti
 			kept++
 			continue
 		}
-		if rf.keep {
+		if !planned[rel].Deletable() {
 			e.log("stdout", "Kept protected server file "+rel)
 			continue
 		}

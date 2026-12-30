@@ -1,64 +1,131 @@
 <script lang="ts">
-  import { editConnection, editProject } from '../actions';
-  import { readRules } from '../projectRules';
-  import { environmentLabel, securityLabel } from '../selectionScope';
-  import { addToast, deployStatus } from '../stores';
-  import type { DeployOptions } from '../types';
-  import { startDeploy } from '../wailsjs';
+  import { tick } from 'svelte';
+  import { closeReview, editConnection, editProject } from '../actions';
   import {
-    focusPane,
-    reviewing,
-    selectedConnection,
-    selectedProject,
-    showLiveRun,
-  } from '../workspace';
+    DEPLOYMENT_STAGES,
+    formatDateTime,
+    resolveStageState,
+  } from '../deploymentUtils';
+  import { commitText, groupFiles } from '../reviewList';
+  import { environmentLabel, securityLabel } from '../selectionScope';
+  import {
+    activeDeployment,
+    addToast,
+    deployLogs,
+    deployPhase,
+    deployStatus,
+    prepared,
+    preparing,
+  } from '../stores';
+  import type { ApprovalDTO } from '../types';
+  import { prepareDeploy, startDeploy } from '../wailsjs';
+  import { selectedConnection, selectedProject } from '../workspace';
+  import Icon from './Icon.svelte';
+  import ProductionRules from './ProductionRules.svelte';
+  import ReviewFiles from './ReviewFiles.svelte';
 
-  let backupMode = $state<NonNullable<DeployOptions['backupMode']>>('all');
+  let backupMode = $state<ApprovalDTO['backupMode']>('all');
   let deleteExtra = $state(false);
   let offline = $state(false);
   let offlineSeconds = $state(1.5);
   let offlinePage = $state(
     '<!DOCTYPE html><html><head><title>Maintenance</title></head><body><h1>Maintenance in progress</h1><p>The application is being updated. Please try again shortly.</p></body></html>'
   );
-  let starting = $state(false);
+  let confirmedName = $state('');
+  let blocked = $state(false);
+  let busy = $state(false);
+  let error = $state('');
 
   const project = $derived($selectedProject);
-  const keep = $derived(readRules(project?.artifactRulesJson).keep);
   const connection = $derived($selectedConnection);
   const folder = $derived(connection?.remoteRoot || '/');
+  const isThis = (item: { projectId: number; connectionId: number } | null) =>
+    item?.projectId === project?.id && item?.connectionId === connection?.id;
+  const plan = $derived(isThis($prepared) ? $prepared : null);
+  const building = $derived($preparing && isThis($activeDeployment));
+  /** A preparation that could not even start has no run that explains it. */
+  const problem = $derived(
+    error ||
+      ($activeDeployment?.status === 'failed' &&
+      !$activeDeployment.id &&
+      isThis($activeDeployment)
+        ? $activeDeployment.errorMessage
+        : '')
+  );
 
-  // Another server needs its own decision about deleting files.
+  const deletes = $derived(deleteExtra && backupMode !== 'none');
+  const groups = $derived(groupFiles(plan?.files ?? [], deletes));
+  const production = $derived(connection?.environment === 'prod');
+  const named = $derived(
+    !production ||
+      confirmedName.trim().toLowerCase() ===
+        connection?.name.trim().toLowerCase()
+  );
+  const ready = $derived(
+    !!plan && named && !blocked && !busy && $deployStatus !== 'running'
+  );
+  const steps = $derived(
+    DEPLOYMENT_STAGES.slice(0, 3).map((stage) => ({
+      ...stage,
+      state: resolveStageState(stage.key, $deployPhase, 'running'),
+    }))
+  );
+
+  // Another server needs its own decision about deleting files, and every list
+  // needs its own confirmation.
   $effect(() => {
     void connection?.id;
     void project?.id;
     deleteExtra = false;
+    backupMode = 'all';
+  });
+  $effect(() => {
+    void plan?.id;
+    void connection?.id;
+    confirmedName = '';
+    error = '';
   });
 
-  async function start() {
-    if (!project || !connection || starting || $deployStatus === 'running')
-      return;
-    starting = true;
-    const request = startDeploy(project.name, connection.name, {
-      backupMode,
-      deleteExtra: deleteExtra && backupMode !== 'none',
-      iisOfflinePage:
-        project.projectType === 'dotnet' && offline ? offlinePage : '',
-      iisShutdownDelay: Math.round((Number(offlineSeconds) || 1.5) * 1000),
-    });
-    showLiveRun();
-    focusPane('detail');
+  async function prepare() {
+    if (!project || !connection || busy || $deployStatus === 'running') return;
+    busy = true;
+    error = '';
     try {
-      await request;
+      await prepareDeploy(project.name, connection.name);
     } catch (cause: any) {
-      addToast('error', `Could not start: ${cause?.message || cause}`, 10000);
-    } finally {
-      starting = false;
+      error = cause?.message || String(cause);
     }
+    busy = false;
   }
+
+  async function start(event: SubmitEvent) {
+    event.preventDefault();
+    if (!plan || !project || !ready) return;
+    busy = true;
+    error = '';
+    try {
+      await startDeploy(plan.id, {
+        backupMode,
+        deleteExtra: deletes,
+        deletes: groups.deleted.length,
+        confirmedName,
+        iisOfflinePage:
+          project.projectType === 'dotnet' && offline ? offlinePage : '',
+        iisShutdownDelay: Math.round((Number(offlineSeconds) || 1.5) * 1000),
+      });
+    } catch (cause: any) {
+      error = cause?.message || String(cause);
+      addToast('error', `Not started: ${error}`, 8000);
+      await tick();
+      top?.scrollIntoView();
+    }
+    busy = false;
+  }
+  let top: HTMLElement | undefined = $state();
 </script>
 
-{#if project && connection}
-  <div class="scroll review">
+{#snippet target()}
+  {#if project && connection}
     <dl class="facts">
       <dt>From</dt>
       <dd>
@@ -78,9 +145,15 @@
         output <span class="mono">{project.outputRelPath}</span>
       </dd>
     </dl>
+  {/if}
+{/snippet}
+
+{#snippet protection()}
+  {#if connection}
     {#if !connection.environment}
       <p class="notice notice-warning">
-        This connection has no environment, so it may be a production server.
+        This connection has no environment, so it may be a production server
+        without the protection for production.
         <button
           type="button"
           class="link"
@@ -88,48 +161,144 @@
         >
       </p>
     {/if}
+    <ProductionRules
+      {connection}
+      withoutBackup={!!plan && backupMode === 'none'}
+      bind:blocked
+    />
+  {/if}
+{/snippet}
 
-    <label class="field"
-      ><span>Backup before the change</span><select
-        class="input"
-        data-focus
-        bind:value={backupMode}
-      >
-        <option value="all">All files on the server</option>
-        <option value="without_excluded"
-          >All files, except those the project never publishes</option
+{#if !project || !connection}
+  <div class="empty">Select a project and a connection.</div>
+{:else if building}
+  <div class="scroll review">
+    {@render target()}
+    <ol class="stages short" aria-label="Steps">
+      {#each steps as step (step.key)}
+        <li class="stage is-{step.state}">
+          <Icon
+            name={step.state === 'completed'
+              ? 'success'
+              : step.state === 'running'
+                ? 'loader'
+                : 'clock'}
+            size={14}
+            spin={step.state === 'running'}
+          /><span>{step.label}</span>
+        </li>
+      {/each}
+    </ol>
+    <div class="log tail" aria-label="Last output">
+      {#each $deployLogs.slice(-12) as log}<div
+          class="log-line is-{log.stream}"
         >
-        <option value="none">No backup</option>
-      </select></label
+          {log.line}
+        </div>{:else}Waiting for output…{/each}
+    </div>
+  </div>
+  <footer class="pane-footer">
+    <span class="hint"
+      >The server is only read. The list of files appears when this is done.</span
     >
-    {#if backupMode === 'none'}
+  </footer>
+{:else if !plan}
+  <div class="scroll review">
+    {#if problem}<p class="notice notice-error selectable">{problem}</p>{/if}
+    {@render target()}
+    {@render protection()}
+    <p>
+      Prepare builds the project on this PC, reads the server and lists every
+      file that would be added, replaced, deleted or kept. You decide after
+      that.
+    </p>
+  </div>
+  <footer class="pane-footer">
+    <span class="hint">Nothing is changed on the server.</span>
+    <button type="button" class="btn" onclick={closeReview}>Cancel</button>
+    <button
+      type="button"
+      class="btn btn-primary"
+      data-focus
+      disabled={busy || $deployStatus === 'running'}
+      onclick={prepare}>Prepare</button
+    >
+  </footer>
+{:else}
+  <div class="scroll review">
+    <p class="built" bind:this={top}>
+      <span
+        >Built {formatDateTime(plan.preparedAt)}{plan.commit.hash
+          ? ' from commit '
+          : ''}{#if plan.commit.hash}<strong
+            class="selectable"
+            title="{plan.commit.hash}: {plan.commit.subject}"
+            >{commitText(plan.commit)}</strong
+          >{/if}</span
+      >
+      <button type="button" class="link" disabled={busy} onclick={prepare}
+        >Prepare again</button
+      >
+      {#if !plan.commit.hash}
+        <span class="hint"
+          >No commit is recorded: {plan.commitNote || 'none was found'}.</span
+        >
+      {/if}
+    </p>
+    {#if error}<p class="notice notice-error selectable">{error}</p>{/if}
+    {#if plan.changes.length}
+      <div class="notice notice-warning" role="alert">
+        <p>
+          <strong>The server changed after your review.</strong> Nothing was written.
+          This is the new list:
+        </p>
+        <p class="mono selectable">
+          {plan.changes.slice(0, 8).join(', ')}{plan.changes.length > 8
+            ? ` and ${plan.changes.length - 8} more`
+            : ''}
+        </p>
+      </div>
+    {/if}
+    {@render protection()}
+
+    <div class="choices-row">
+      <label class="field"
+        ><span>Backup before the change</span><select
+          class="input"
+          data-focus
+          bind:value={backupMode}
+        >
+          <option value="all">All files on the server</option>
+          <option value="without_excluded"
+            >All files, except those the project never publishes</option
+          >
+          <option value="none">No backup</option>
+        </select></label
+      >
+      <label class="check"
+        ><input
+          type="checkbox"
+          bind:checked={deleteExtra}
+          disabled={backupMode === 'none'}
+        /><span>Delete server files that are not in this build</span></label
+      >
+    </div>
+    {#if backupMode === 'none' && !production}
       <p class="notice notice-warning">
         Without a backup this deployment cannot be rolled back.
       </p>
-    {/if}
-
-    <label class="check"
-      ><input
-        type="checkbox"
-        bind:checked={deleteExtra}
-        disabled={backupMode === 'none'}
-      /><span>Delete server files that are not in this build</span></label
-    >
-    {#if deleteExtra && backupMode !== 'none'}
+    {:else if groups.deleted.length}
       <p class="notice notice-error">
-        Everything in {folder} that is not in the build is deleted, including uploads.
-        Files the project never publishes are kept{#if keep.length}, and so are:
-          <span class="mono">{keep.join(', ')}</span>{:else}. No other files are
-          protected{/if}.
+        {groups.deleted.length === 1
+          ? 'One file is deleted'
+          : `${groups.deleted.length} files are deleted`} from {folder}. Check
+        the list, it can contain uploads. Files that your rules protect are
+        marked.
         <button
           type="button"
           class="link"
-          onclick={() => editProject(project.id)}>Change…</button
+          onclick={() => editProject(project.id)}>Change rules…</button
         >
-      </p>
-    {:else}
-      <p class="hint">
-        Other files on the server are kept, such as uploads and web.config.
       </p>
     {/if}
 
@@ -161,10 +330,15 @@
       {/if}
     {/if}
 
+    {#key plan.id}<ReviewFiles {groups} />{/key}
+
     <details>
       <summary>What happens when you start</summary>
       <ol>
-        <li>The project is built on this PC.</li>
+        <li>
+          The build and the server are compared with this list again. If
+          anything on it is different, nothing is written.
+        </li>
         <li>
           {backupMode === 'none'
             ? 'No backup is made.'
@@ -180,24 +354,25 @@
       </ol>
     </details>
   </div>
-  <footer class="pane-footer">
-    <span class="hint">Nothing has been sent to the server yet.</span>
-    <button
-      type="button"
-      class="btn"
-      disabled={starting}
-      onclick={() => {
-        $reviewing = false;
-        focusPane('detail');
-      }}>Cancel</button
+  <form class="pane-footer" onsubmit={start}>
+    {#if production}
+      <label class="confirm"
+        ><span>Type <strong>{connection.name}</strong> to publish</span><input
+          class="input"
+          autocomplete="off"
+          spellcheck="false"
+          disabled={blocked}
+          bind:value={confirmedName}
+        /></label
+      >
+    {:else}
+      <span class="hint">Nothing has been changed on the server yet.</span>
+    {/if}
+    <button type="button" class="btn" disabled={busy} onclick={closeReview}
+      >Cancel</button
     >
-    <button
-      type="button"
-      class="btn btn-primary"
-      disabled={starting || $deployStatus === 'running'}
-      onclick={start}>Start deployment</button
+    <button type="submit" class="btn btn-primary" disabled={!ready}
+      >Start deployment</button
     >
-  </footer>
-{:else}
-  <div class="empty">Select a project and a connection.</div>
+  </form>
 {/if}

@@ -122,6 +122,29 @@ var migrations = []string{
 	) WITHOUT ROWID;
 	INSERT INTO project_connections SELECT DISTINCT project_id, connection_id FROM deployments;
 	`,
+
+	// 5: what was reviewed before a run, the commit it was built from, and the
+	// exceptions from the rules for production. An exception belongs to one server.
+	`
+	ALTER TABLE deployments ADD COLUMN files_new INTEGER;
+	ALTER TABLE deployments ADD COLUMN files_replaced INTEGER;
+	ALTER TABLE deployments ADD COLUMN files_deleted INTEGER;
+	ALTER TABLE deployments ADD COLUMN files_kept INTEGER;
+	ALTER TABLE deployments ADD COLUMN git_commit TEXT NOT NULL DEFAULT '';
+	ALTER TABLE deployments ADD COLUMN git_branch TEXT NOT NULL DEFAULT '';
+	ALTER TABLE deployments ADD COLUMN git_subject TEXT NOT NULL DEFAULT '';
+	ALTER TABLE deployments ADD COLUMN git_dirty BOOLEAN NOT NULL DEFAULT 0;
+	ALTER TABLE deployments ADD COLUMN exceptions TEXT NOT NULL DEFAULT '';
+	CREATE TABLE production_exceptions (
+		connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+		rule          TEXT NOT NULL CHECK(rule IN ('no_backup', 'plain_ftp', 'unchecked_certificate')),
+		host          TEXT NOT NULL,
+		port          INTEGER NOT NULL,
+		reason        TEXT NOT NULL CHECK(reason <> ''),
+		created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		PRIMARY KEY (connection_id, rule)
+	);
+	`,
 }
 
 func (db *DB) migrate() error {
