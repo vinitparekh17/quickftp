@@ -49,12 +49,26 @@ func (DotNet) Prepare(ctx context.Context, p Project, log LogFunc) ([]Artifact, 
 	if err != nil {
 		return nil, err
 	}
-	return prepare(ctx, resolved, log)
+	artifacts, err := prepare(ctx, resolved, log)
+	if err == nil && log != nil {
+		logPublishSize(artifacts, log)
+	}
+	return artifacts, err
 }
 
 type artifactRules struct {
 	Include []string `json:"include"`
 	Exclude []string `json:"exclude"`
+	// Keep is nil for projects saved before it existed; they get DefaultKeep.
+	Keep *[]string `json:"keep"`
+}
+
+// DefaultKeep protects files that people commonly put on a server by hand.
+// frontend/src/lib/projectRules.ts shows the same list for new projects.
+var DefaultKeep = []string{
+	"*.sh", "*.bat", "*.cmd", "*.ps1",
+	"*license*", "*licence*", "*.lic",
+	"*.config", "appsettings*.json", ".env*", ".htaccess", ".well-known",
 }
 
 func prepare(ctx context.Context, p Project, log LogFunc) ([]Artifact, error) {
@@ -149,6 +163,45 @@ func parseArtifactRules(raw string) (artifactRules, error) {
 func ArtifactExcluder(raw string) (func(string) (bool, error), error) {
 	rules, err := parseArtifactRules(raw)
 	return rules.excludes, err
+}
+
+// KeepMatcher tells which server files a deployment must never delete. Unlike the
+// exclude rules it does not stop a build from updating them. To rather protect
+// too much than too little, it ignores upper and lower case, and a rule that
+// matches a folder covers everything in it.
+func KeepMatcher(raw string) (func(string) (bool, error), error) {
+	rules, err := parseArtifactRules(raw)
+	if err != nil {
+		return nil, err
+	}
+	keep := DefaultKeep
+	if rules.Keep != nil {
+		keep = *rules.Keep
+	}
+	patterns := make([]string, 0, len(keep))
+	for _, rule := range keep {
+		pattern := path.Clean(strings.Trim(strings.ReplaceAll(strings.TrimSpace(rule), "\\", "/"), "/"))
+		// A rule that can never match would leave its file unprotected without notice.
+		if pattern == "." || pattern == ".." || strings.HasPrefix(pattern, "../") || strings.Contains(pattern, ":") {
+			return nil, fmt.Errorf("invalid rule %q for files to keep on the server: use a path inside the server folder", rule)
+		}
+		for _, segment := range strings.Split(pattern, "/") {
+			if _, err := filepath.Match(segment, ""); err != nil {
+				return nil, fmt.Errorf("invalid rule %q for files to keep on the server: %w", rule, err)
+			}
+		}
+		patterns = append(patterns, strings.ToLower(pattern))
+	}
+	return func(name string) (bool, error) {
+		for part := strings.ToLower(path.Clean(name)); part != "." && part != "/"; part = path.Dir(part) {
+			for _, pattern := range patterns {
+				if match, err := matchArtifactPattern(part, pattern); err != nil || match {
+					return match, err
+				}
+			}
+		}
+		return false, nil
+	}, nil
 }
 
 func (rules artifactRules) excludes(name string) (bool, error) {

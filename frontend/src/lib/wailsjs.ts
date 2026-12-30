@@ -52,6 +52,7 @@ let mockSettings = { backupDir: 'C:\\Users\\Public\\QuickFTP\\backups' };
 const mockConnections: ConnectionDTO[] = [
   {
     id: 1,
+    environment: 'prod',
     name: 'Production Server',
     host: 'ftp.example.com',
     port: 21,
@@ -64,6 +65,7 @@ const mockConnections: ConnectionDTO[] = [
   },
   {
     id: 2,
+    environment: 'test',
     name: 'Staging Server',
     host: 'staging.example.com',
     port: 2121,
@@ -76,6 +78,7 @@ const mockConnections: ConnectionDTO[] = [
   },
   {
     id: 3,
+    environment: 'dev',
     name: 'Dev Environment',
     host: '192.168.1.50',
     port: 21,
@@ -97,6 +100,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'ng build --configuration production',
     outputRelPath: 'dist/customer-portal',
     artifactRulesJson: '',
+    connectionIds: [1, 2],
   },
   {
     id: 2,
@@ -106,6 +110,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'dotnet publish -c Release',
     outputRelPath: 'bin/Release/net8.0/publish',
     artifactRulesJson: '{"exclude": ["appsettings.Development.json"]}',
+    connectionIds: [1, 3],
   },
   {
     id: 3,
@@ -115,6 +120,7 @@ const mockProjects: ProjectDTO[] = [
     buildCommand: 'npm run build',
     outputRelPath: 'dist/marketing',
     artifactRulesJson: '',
+    connectionIds: [2],
   },
 ];
 
@@ -474,7 +480,7 @@ export async function testConnection(dto: ConnectionDTO): Promise<void> {
   await delay(1500);
   // Mock: randomly succeed or fail for realism
   if (Math.random() > 0.3) return;
-  throw new Error('Mock: Connection refused — verify host and port');
+  throw new Error('Mock: connection refused');
 }
 
 // ============================================================
@@ -501,6 +507,26 @@ export async function saveProject(dto: ProjectDTO): Promise<void> {
     const idx = mockProjects.findIndex((p) => p.id === dto.id);
     if (idx >= 0) mockProjects[idx] = { ...dto };
   }
+}
+
+/** Adds or removes a connection a project is published to. */
+export async function linkConnection(
+  projectId: number,
+  connectionId: number,
+  linked: boolean
+): Promise<void> {
+  if (isWails)
+    return await window.go.main.App.LinkConnection(
+      projectId,
+      connectionId,
+      linked
+    );
+  const project = mockProjects.find((p) => p.id === projectId);
+  if (!project) return;
+  project.connectionIds = project.connectionIds.filter(
+    (id) => id !== connectionId
+  );
+  if (linked) project.connectionIds.push(connectionId);
 }
 
 export async function deleteProject(id: number): Promise<void> {
@@ -556,7 +582,7 @@ async function simulateMockDeployment(
   deployLogs.set([]);
   deployPhase.set('build');
 
-  const phases = ['build', 'backup', 'upload', 'verify', 'done'];
+  const phases = ['build', 'backup', 'upload', 'verify_upload', 'complete'];
   const logLines = [
     { stream: 'stdout', line: `[deploy] Starting deployment #${deployId}` },
     {
@@ -707,6 +733,26 @@ export async function getDeploymentHistory(
   }
   await delay(200);
   return [...mockDeployments].slice(0, limit);
+}
+
+export async function getLatestDeployments(): Promise<DeploymentDTO[]> {
+  if (isWails) return await window.go.main.App.GetLatestDeployments();
+  const latest = new Map<string, DeploymentDTO>();
+  for (const run of [...mockDeployments].sort((a, b) => a.id - b.id))
+    latest.set(`${run.projectId}:${run.connectionId}`, run);
+  return [...latest.values()].sort((a, b) => b.id - a.id);
+}
+
+export async function openBackupFolder(id: number): Promise<void> {
+  if (!isWails)
+    throw new Error('Opening folders requires the QuickFTP desktop app');
+  return await window.go.main.App.OpenBackupFolder(id);
+}
+
+export function setWindowTitle(title: string) {
+  if (isWails && window.runtime?.WindowSetTitle)
+    window.runtime.WindowSetTitle(title);
+  else document.title = title;
 }
 
 export async function getDeployment(id: number): Promise<DeploymentDTO | null> {

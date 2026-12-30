@@ -1,0 +1,251 @@
+// Keeps the stores up to date with what the backend reports.
+import { get } from 'svelte/store';
+import {
+  activeDeploymentId,
+  activityLogs,
+  addToast,
+  beginDeploymentAttempt,
+  deployLogs,
+  deployPhase,
+  deployStatus,
+  transfers,
+  updateDeploymentAttempt,
+} from './stores';
+import type { TransferDTO } from './types';
+import { getTransfers, onEvent } from './wailsjs';
+import { loadProfiles, loadRuns } from './workspace';
+
+export function connectEvents(): () => void {
+  const stops: (() => void)[] = [];
+
+  // Events received during loading take precedence over the earlier snapshot.
+  void getTransfers()
+    .then((snapshot) => {
+      transfers.update((current) => {
+        const ids = new Set(current.map((item) => item.id));
+        return [...current, ...snapshot.filter((item) => !ids.has(item.id))];
+      });
+    })
+    .catch((error) =>
+      addToast('error', `Could not load transfers: ${error.message}`)
+    );
+
+  // Listen for backend Wails events
+  stops.push(
+    onEvent('deploy:log', (data: { stream: string; line: string }) => {
+      const line = String(data?.line ?? '');
+      const stamp = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      deployLogs.update((logs) => [
+        ...logs.slice(-1999),
+        { ...data, line: `${stamp}  ${line}` },
+      ]);
+    })
+  );
+
+  stops.push(
+    onEvent(
+      'deploy:started',
+      (data: { project: string; connection: string }) => {
+        if (get(deployStatus) !== 'running')
+          beginDeploymentAttempt(data.project, data.connection);
+      }
+    )
+  );
+
+  stops.push(
+    onEvent('deploy:phase', (data: { deploymentId: number; phase: string }) => {
+      deployPhase.set(data.phase);
+      updateDeploymentAttempt({ currentPhase: data.phase });
+    })
+  );
+
+  stops.push(
+    onEvent('deploy:recorded', (data: { deploymentId: number }) => {
+      updateDeploymentAttempt({ id: data.deploymentId });
+      void loadRuns();
+      // Starting a run also links the project to its connection.
+      void loadProfiles();
+    })
+  );
+
+  stops.push(
+    onEvent('deploy:complete', (data: { deploymentId: number }) => {
+      updateDeploymentAttempt({
+        id: data.deploymentId,
+        status: 'completed',
+        currentPhase: 'done',
+        finishedAt: new Date().toISOString(),
+      });
+      deployStatus.set('completed');
+      deployPhase.set('done');
+      activeDeploymentId.set(data.deploymentId);
+      addToast('success', `Deployment #${data.deploymentId} completed`);
+      void loadRuns();
+    })
+  );
+
+  stops.push(
+    onEvent('deploy:error', (data: { deploymentId: number; error: string }) => {
+      updateDeploymentAttempt({
+        id: data.deploymentId,
+        status: 'failed',
+        errorMessage: data.error,
+        finishedAt: new Date().toISOString(),
+      });
+      deployStatus.set('failed');
+      activeDeploymentId.set(data.deploymentId);
+      const stamp = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      deployLogs.update((logs) => [
+        ...logs.slice(-1999),
+        {
+          stream: 'stderr',
+          line: `${stamp}  ${data.deploymentId ? `Deployment #${data.deploymentId}` : 'Deployment preparation'} failed: ${data.error}`,
+        },
+      ]);
+      addToast(
+        'error',
+        `${data.deploymentId ? `Deployment #${data.deploymentId}` : 'Deployment preparation'} failed: ${data.error}`
+      );
+      void loadRuns();
+    })
+  );
+
+  stops.push(
+    onEvent(
+      'deploy:cancelled',
+      (data: { deploymentId: number; error: string }) => {
+        updateDeploymentAttempt({
+          id: data.deploymentId || 0,
+          status: 'cancelled',
+          cancelled: true,
+          errorMessage: data.error,
+          finishedAt: new Date().toISOString(),
+        });
+        deployStatus.set('cancelled');
+        activeDeploymentId.set(data.deploymentId || null);
+        addToast(
+          'info',
+          data.deploymentId
+            ? `Deployment #${data.deploymentId} cancelled`
+            : 'Deployment cancelled before the remote transfer began.'
+        );
+        void loadRuns();
+      }
+    )
+  );
+  stops.push(
+    onEvent('transfer:batch', (entries: TransferDTO[]) => {
+      if (!Array.isArray(entries)) return;
+      transfers.update((current) => {
+        const ids = new Set(current.map((entry) => entry.id));
+        return [
+          ...entries.filter(
+            (entry) => !entry.deploymentId && !ids.has(entry.id)
+          ),
+          ...current,
+        ];
+      });
+    })
+  );
+  stops.push(
+    onEvent('transfer:changed', (data: any) => {
+      if (
+        !data?.id ||
+        data.deploymentId ||
+        data.direction === 'Deployment upload'
+      )
+        return;
+      transfers.update((xs) => {
+        const current = Array.isArray(xs) ? xs : [];
+        const i = current.findIndex((x) => x.id === data.id);
+        const next = i < 0 ? [data, ...current] : [...current];
+        if (i >= 0) next[i] = data;
+        let finished = 0;
+        return next.filter(
+          (x) =>
+            [
+              'Queued',
+              'Running',
+              'Waiting',
+              'Interrupted',
+              'Failed',
+              'Cancelled',
+            ].includes(x.status) || ++finished <= 500
+        );
+      });
+    })
+  );
+  stops.push(
+    onEvent('deploy:phase', (data: any) => {
+      if (data?.phase)
+        activityLogs.update((xs) => [
+          ...xs.slice(-999),
+          {
+            timestamp: new Date().toISOString(),
+            level: 'INFO',
+            category: 'Deployment',
+            message: `Deployment phase: ${data.phase}`,
+          },
+        ]);
+    })
+  );
+  stops.push(
+    onEvent('deploy:complete', (data: any) =>
+      activityLogs.update((xs) => [
+        ...xs.slice(-999),
+        {
+          timestamp: new Date().toISOString(),
+          level: 'SUCCESS',
+          category: 'Deployment',
+          message: `Deployment #${data.deploymentId} completed`,
+        },
+      ])
+    )
+  );
+  stops.push(
+    onEvent('deploy:error', (data: any) =>
+      activityLogs.update((xs) => [
+        ...xs.slice(-999),
+        {
+          timestamp: new Date().toISOString(),
+          level: 'ERROR',
+          category: 'Deployment',
+          message: `${data.deploymentId ? `Deployment #${data.deploymentId}` : 'Deployment preparation'} failed: ${data.error}`,
+        },
+      ])
+    )
+  );
+  stops.push(
+    onEvent('transfer:log', (data: any) => {
+      if (data?.message) {
+        const line = String(data.message);
+        const upper = line.toUpperCase();
+        const category = upper.startsWith('BUILD ')
+          ? 'Build'
+          : upper.includes('BACKUP') || upper.includes('RESTORE')
+            ? 'Backup'
+            : upper.startsWith('DEPLOYMENT ')
+              ? 'Deployment'
+              : 'Transfer';
+        activityLogs.update((xs) => [
+          ...xs.slice(-999),
+          {
+            ...data,
+            category,
+            message: line.replace(/^(BUILD|DEPLOYMENT) /, ''),
+          },
+        ]);
+      }
+    })
+  );
+
+  return () => stops.forEach((stop) => stop());
+}

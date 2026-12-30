@@ -38,6 +38,8 @@ export function GetDeploymentHistory(arg1:number):Promise<Array<main.DeploymentD
 
 export function GetDeploymentLogs(arg1:number,arg2:number,arg3:number):Promise<storage.DeploymentLogPage>;
 
+export function GetLatestDeployments():Promise<Array<main.DeploymentDTO>>;
+
 export function GetPendingDeployments():Promise<Array<main.DeploymentDTO>>;
 
 export function GetProjectDeployments(arg1:number,arg2:number):Promise<Array<main.DeploymentDTO>>;
@@ -52,7 +54,11 @@ export function ImportData():Promise<main.ImportResult>;
 
 export function ImportProfile(arg1:string):Promise<main.ImportResult>;
 
+export function LinkConnection(arg1:number,arg2:number,arg3:boolean):Promise<void>;
+
 export function ListRemoteDirectory(arg1:number,arg2:string):Promise<Array<transfer.RemoteFile>>;
+
+export function OpenBackupFolder(arg1:number):Promise<void>;
 
 export function QueueDownload(arg1:number,arg2:string,arg3:string,arg4:number):Promise<transfer.Activity>;
 

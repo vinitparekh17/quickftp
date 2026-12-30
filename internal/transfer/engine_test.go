@@ -308,3 +308,26 @@ func TestWithoutBackupKeepsOriginalIfServerRejectsOverwrite(t *testing.T) {
 		t.Fatal("rollback removed the original")
 	}
 }
+
+func TestDeleteExtraKeepsProtectedFilesButUpdatesThem(t *testing.T) {
+	engine, ftp, project, connection := testEngine(t, map[string][]byte{"/site/web.config": []byte("old"), "/site/license.config": []byte("key"), "/site/stale.dll": []byte("stale")})
+	engine.DeleteExtra = true
+	engine.Keep = func(rel string) (bool, error) { return strings.HasSuffix(rel, ".config"), nil }
+	local := filepath.Join(t.TempDir(), "web.config")
+	if err := os.WriteFile(local, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, err := engine.Deploy(context.Background(), project, connection, []Artifact{{LocalPath: local, RelativePath: "web.config"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(ftp.files["/site/license.config"]) != "key" || string(ftp.files["/site/web.config"]) != "new" {
+		t.Fatalf("protected file lost or build file not updated: %v", ftp.files)
+	}
+	if _, ok := ftp.files["/site/stale.dll"]; ok {
+		t.Fatal("stale file was not deleted")
+	}
+	if _, err := os.Stat(filepath.Join(engine.BackupRoot, fmt.Sprintf("deployment-%d", id), "license.config")); err != nil {
+		t.Fatalf("protected file is not in the backup: %v", err)
+	}
+}

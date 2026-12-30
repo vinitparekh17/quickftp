@@ -102,6 +102,26 @@ var migrations = []string{
 	);
 	CREATE INDEX idx_rollbacks_deployment ON rollbacks(deployment_id, id);
 	`,
+
+	// 3: what a connection is used for, and the result of its last login test.
+	// environment is empty until the user chooses one. last_check_result holds the
+	// error, or an empty text if the login worked.
+	`
+	ALTER TABLE connections ADD COLUMN environment TEXT NOT NULL DEFAULT '' CHECK(environment IN ('', 'dev', 'test', 'prod'));
+	ALTER TABLE connections ADD COLUMN last_check_at DATETIME;
+	ALTER TABLE connections ADD COLUMN last_check_result TEXT NOT NULL DEFAULT '';
+	`,
+
+	// 4: which connections a project is published to. The first links come from the
+	// deployments made so far.
+	`
+	CREATE TABLE project_connections (
+		project_id    INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+		connection_id INTEGER NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+		PRIMARY KEY (project_id, connection_id)
+	) WITHOUT ROWID;
+	INSERT INTO project_connections SELECT DISTINCT project_id, connection_id FROM deployments;
+	`,
 }
 
 func (db *DB) migrate() error {

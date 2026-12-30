@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/textproto"
 	"path"
 	"strconv"
 	"strings"
@@ -102,6 +103,12 @@ func (c *FTPClient) dial(ctx context.Context) (*ftp.ServerConn, error) {
 			}
 			_ = conn.Quit()
 			lastErr = fmt.Errorf("FTP login: %w", loginErr)
+			// Sending refused credentials again can lock the account.
+			var reply *textproto.Error
+			if errors.As(loginErr, &reply) && reply.Code >= 500 {
+				session.close()
+				return nil, lastErr
+			}
 		}
 		session.close()
 		if attempt < 2 {

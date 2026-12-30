@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,10 @@ func TestUpgradeKeepsDataFromBeforeVersioning(t *testing.T) {
 		conns, connErr := db.ListConnections()
 		if err != nil || logErr != nil || connErr != nil || len(files) != 2 || logs.Total != 1 || len(conns) != 3 {
 			t.Fatalf("related data lost: %d files, %d logs, %d connections (%v %v %v)", len(files), logs.Total, len(conns), err, logErr, connErr)
+		}
+		projects, err := db.ListProjects()
+		if err != nil || !slices.Equal(projects[0].ConnectionIDs, []int64{1}) {
+			t.Fatalf("the project is not linked to the connection it was deployed to: %+v, %v", projects, err)
 		}
 		if err := db.Close(); err != nil {
 			t.Fatal(err)

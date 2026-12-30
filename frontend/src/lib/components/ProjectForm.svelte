@@ -1,332 +1,261 @@
 <script lang="ts">
-  import Icon from './Icon.svelte';
-  import { createEventDispatcher } from 'svelte';
+  import { untrack } from 'svelte';
+  import { projectSaved } from '../actions';
+  import {
+    publishCommand,
+    publishRuntime,
+    readRules,
+    RUNTIMES,
+  } from '../projectRules';
+  import { environmentShort } from '../selectionScope';
+  import { addToast, connections } from '../stores';
   import type { ProjectDTO } from '../types';
   import { saveProject, selectDirectory } from '../wailsjs';
-  import { addToast } from '../stores';
+  import Dialog from './Dialog.svelte';
 
-  export let project: ProjectDTO | null = null;
+  let {
+    project,
+    onclose,
+  }: { project: ProjectDTO | null; onclose: () => void } = $props();
+  const id = $props.id();
 
-  const dispatch = createEventDispatcher();
+  const DEFAULTS: Record<string, { build: string; output: string }> = {
+    angular: { build: 'npm run build', output: 'dist' },
+    dotnet: { build: publishCommand(''), output: 'auto' },
+  };
 
-  let name = project ? project.name : '';
-  let projectType = project ? project.projectType : 'angular';
-  let localPath = project ? project.localPath : '';
-  let buildCommand = project
-    ? project.buildCommand
-    : projectType === 'angular'
-      ? 'npm run build'
-      : 'dotnet publish -c Release';
-  let outputRelPath = project
-    ? project.outputRelPath
-    : projectType === 'angular'
-      ? 'dist'
-      : 'auto';
-  let artifactRulesJson = project ? project.artifactRulesJson : '';
-  let activeTab = 'general';
-  let includeText = '';
-  let excludeText = '';
+  // A copy, so that a refresh in the background does not undo what was typed.
+  const saved = untrack(() => project);
+  let name = $state(saved?.name ?? '');
+  let projectType = $state(saved?.projectType ?? 'angular');
+  let localPath = $state(saved?.localPath ?? '');
+  let buildCommand = $state(saved?.buildCommand ?? DEFAULTS.angular.build);
+  let outputRelPath = $state(saved?.outputRelPath ?? DEFAULTS.angular.output);
+  const rules = readRules(saved?.artifactRulesJson);
+  let include = $state(rules.include.join('\n'));
+  let exclude = $state(rules.exclude.join('\n'));
+  let keep = $state(rules.keep.join('\n'));
+  const runtime = $derived(publishRuntime(buildCommand));
+  let publishesTo = $state(untrack(() => [...(saved?.connectionIds ?? [])]));
+  let saving = $state(false);
+  let error = $state('');
 
-  $: if (artifactRulesJson) {
+  const lines = (text: string) =>
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+
+  function typeChanged() {
+    if (saved) return;
+    buildCommand = DEFAULTS[projectType].build;
+    outputRelPath = DEFAULTS[projectType].output;
+  }
+
+  // Each system has its own output folder, so an old folder would be wrong.
+  function runtimeChanged(event: Event) {
+    const id = (event.currentTarget as HTMLSelectElement).value;
+    if (id === 'own') return;
+    buildCommand = publishCommand(id);
+    outputRelPath = DEFAULTS.dotnet.output;
+  }
+
+  async function browse() {
     try {
-      const parsed = JSON.parse(artifactRulesJson || '{}');
-      includeText = Array.isArray(parsed.include)
-        ? parsed.include.join('\n')
-        : '';
-      excludeText = Array.isArray(parsed.exclude)
-        ? parsed.exclude.join('\n')
-        : '';
-    } catch {
-      /* validation reports malformed rules on save */
+      const folder = await selectDirectory('Select the project folder');
+      if (folder) localPath = folder;
+    } catch (cause: any) {
+      error = `Could not open the folder picker: ${cause?.message || cause}`;
     }
   }
 
-  let saving = false;
-  let errorMsg = '';
-
-  function handleTypeChange() {
-    if (!project) {
-      if (projectType === 'angular') {
-        buildCommand = 'npm run build';
-        outputRelPath = 'dist';
-      } else {
-        buildCommand = 'dotnet publish -c Release';
-        outputRelPath = 'auto';
-      }
-    }
-  }
-
-  async function handleSave() {
-    if (!name.trim()) {
-      errorMsg = 'Project name is required';
-      return;
-    }
-    if (!localPath.trim()) {
-      errorMsg = 'Local path is required';
-      return;
-    }
-    if (!outputRelPath.trim()) {
-      errorMsg = 'Output relative path is required';
-      return;
-    }
-
-    artifactRulesJson = JSON.stringify({
-      include: includeText
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean),
-      exclude: excludeText
-        .split(/\r?\n/)
-        .map((x) => x.trim())
-        .filter(Boolean),
-    });
-    if (artifactRulesJson.trim()) {
-      try {
-        JSON.parse(artifactRulesJson);
-      } catch (err: any) {
-        errorMsg =
-          'Artifact rules must be valid JSON (e.g. {"include":[], "exclude":[]})';
-        return;
-      }
-    }
-
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (saving) return;
+    error = '';
+    if (!name.trim()) return (error = 'Enter a name.');
+    if (!localPath.trim()) return (error = 'Enter the project folder.');
+    if (!outputRelPath.trim()) return (error = 'Enter the output folder.');
     saving = true;
-    errorMsg = '';
     try {
       await saveProject({
-        id: project ? project.id : 0,
+        id: saved?.id ?? 0,
         name: name.trim(),
         projectType,
         localPath: localPath.trim(),
         buildCommand: buildCommand.trim(),
         outputRelPath: outputRelPath.trim(),
-        artifactRulesJson: artifactRulesJson.trim() || '{}',
+        artifactRulesJson: JSON.stringify({
+          include: lines(include),
+          exclude: lines(exclude),
+          keep: lines(keep),
+        }),
+        connectionIds: publishesTo,
       });
-      addToast('success', `Project "${name}" saved successfully`);
-      dispatch('saved');
-    } catch (err: any) {
-      errorMsg = err.message || 'Failed to save project';
-      addToast('error', errorMsg);
+      addToast('success', `Project "${name.trim()}" saved`);
+      await projectSaved(name.trim(), publishesTo);
+      onclose();
+    } catch (cause: any) {
+      error = cause?.message || String(cause);
     } finally {
       saving = false;
     }
   }
-
-  function handleCancel() {
-    dispatch('cancel');
-  }
-
-  async function chooseProjectDirectory() {
-    try {
-      const selected = await selectDirectory('Select project directory');
-      if (selected) localPath = selected;
-    } catch (err: any) {
-      addToast('error', `Could not open directory picker: ${err.message}`);
-    }
-  }
 </script>
 
-<div class="modal-overlay">
-  <div class="modal project-modal">
-    <div class="modal-header">
-      <h3>{project ? 'Edit Project' : 'New Project'}</h3>
-      <button
-        class="modal-close"
-        on:click={handleCancel}
-        aria-label="Close dialog"
-        title="Close"><Icon name="close" size={16} /></button
+<Dialog
+  title={saved ? `Edit project "${saved.name}"` : 'Add project'}
+  busy={saving}
+  width={620}
+  {onclose}
+>
+  <form id="{id}-form" onsubmit={save}>
+    {#if error}<p class="notice notice-error" role="alert">{error}</p>{/if}
+    <div class="fields">
+      <label class="field wide"
+        ><span>Name</span><input
+          class="input"
+          bind:value={name}
+          data-autofocus
+          placeholder="Customer portal"
+        /></label
+      >
+      <label class="field"
+        ><span>Type</span><select
+          class="input"
+          bind:value={projectType}
+          onchange={typeChanged}
+        >
+          <option value="angular">Angular</option>
+          <option value="dotnet">.NET</option>
+        </select></label
+      >
+      <div class="field full">
+        <label for="{id}-path">Project folder on this PC</label>
+        <div class="with-button">
+          <input
+            id="{id}-path"
+            class="input mono"
+            bind:value={localPath}
+            placeholder="C:\Projects\customer-portal"
+          /><button type="button" class="btn" onclick={browse}>Browse…</button>
+        </div>
+      </div>
+      {#if projectType === 'dotnet'}
+        <label class="field full"
+          ><span>Publish for</span><select
+            class="input"
+            value={runtime ?? 'own'}
+            onchange={runtimeChanged}
+          >
+            {#each RUNTIMES as option (option.id)}<option value={option.id}
+                >{option.label}</option
+              >{/each}
+            {#if runtime === null}<option value="own"
+                >As in the build command below</option
+              >{/if}
+          </select></label
+        >
+      {/if}
+      <label class="field wide"
+        ><span>Build command</span><input
+          class="input mono"
+          bind:value={buildCommand}
+          placeholder="Empty: publish without building"
+        /></label
+      >
+      <label class="field"
+        ><span>Output folder</span><input
+          class="input mono"
+          bind:value={outputRelPath}
+        /></label
       >
     </div>
-
-    <div class="project-tabs" role="tablist" aria-label="Project settings">
-      {#each [{ id: 'general', label: 'General' }, { id: 'build', label: 'Build / Publish' }, { id: 'files', label: 'File Selection' }, { id: 'deployment', label: 'Deployment' }, { id: 'backup', label: 'Backup' }] as tab}
-        <button
-          class="project-tab"
-          class:active={activeTab === tab.id}
-          role="tab"
-          aria-selected={activeTab === tab.id}
-          on:click={() => (activeTab = tab.id)}>{tab.label}</button
-        >
-      {/each}
-    </div>
-    <div class="modal-body">
-      {#if errorMsg}
-        <div
-          style="background: var(--color-danger-light); color: var(--color-danger); padding: 8px 12px; border-radius: var(--radius-sm); margin-bottom: 16px; font-size: 13px;"
-        >
-          {errorMsg}
-        </div>
-      {/if}
-
-      {#if activeTab === 'general'}
-        <div class="form-group">
-          <label class="form-label" for="proj-name">Project Name</label>
-          <input
-            id="proj-name"
-            class="form-input"
-            type="text"
-            bind:value={name}
-            placeholder="e.g. Customer Portal"
-          />
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="proj-type"
-            >Project Framework / Type</label
-          >
-          <select
-            id="proj-type"
-            class="form-select"
-            bind:value={projectType}
-            on:change={handleTypeChange}
-          >
-            <option value="angular">Angular (Node.js / npm)</option>
-            <option value="dotnet">.NET / ASP.NET Core</option>
-          </select>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="proj-path"
-            >Local Project Directory Path</label
-          >
-          <div class="path-control">
-            <input
-              id="proj-path"
-              class="form-input"
-              type="text"
-              bind:value={localPath}
-              placeholder="C:\Projects\my-app"
-            /><button
-              class="btn btn-secondary"
-              type="button"
-              on:click={chooseProjectDirectory}
-              ><Icon name="folder" size={14} /> Browse…</button
-            >
-          </div>
-          <div class="form-hint">
-            Absolute local path containing the project sources
-          </div>
-        </div>
-      {:else if activeTab === 'build'}
-        <div class="form-group">
-          <label class="form-label" for="proj-cmd">Build Command</label>
-          <input
-            id="proj-cmd"
-            class="form-input"
-            type="text"
-            bind:value={buildCommand}
-            placeholder="e.g. npm run build"
-          />
-          <div class="form-hint">
-            Command executed inside the project directory before artifacts are
-            collected (leave blank to skip build)
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="proj-out">Output Relative Path</label>
-          <input
-            id="proj-out"
-            class="form-input"
-            type="text"
-            bind:value={outputRelPath}
-            placeholder={projectType === 'dotnet'
-              ? 'auto (detect project and .NET target)'
-              : 'dist/browser'}
-          />
-          <div class="form-hint">
-            {#if projectType === 'dotnet'}
-              Use auto to detect the application and target framework. Custom
-              build commands need an explicit output path.
-            {:else}
-              Path relative to project root containing the compiled files to
-              upload
-            {/if}
-          </div>
-        </div>
-      {:else if activeTab === 'files'}
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="proj-include"
-              >Include files and patterns</label
-            ><textarea
-              id="proj-include"
-              class="form-textarea rule-editor"
-              bind:value={includeText}
-              rows="8"
-              placeholder={'*.dll\nruntime/**\nwwwroot/**'}
-            ></textarea>
-            <div class="form-hint">
-              Optional: one relative path or glob per line. Leave empty to
-              publish the entire output directory. For a new .NET API, this
-              includes dependencies, runtime files, configuration, and generated
-              web.config.
-            </div>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="proj-exclude">Exclude patterns</label
-            ><textarea
-              id="proj-exclude"
-              class="form-textarea rule-editor"
-              bind:value={excludeText}
-              rows="8"
-              placeholder={'*.pdb\nappsettings.Development.json'}
-            ></textarea>
-            <div class="form-hint">
-              Excluded paths are kept on the server during deployment. Enter a
-              folder such as <code>media</code> to exclude its contents. The backup
-              mode controls whether excluded files are copied locally.
-            </div>
-          </div>
-        </div>
-        <div class="selection-note">
-          <strong>Artifact source</strong><span
-            >Files are selected from <code
-              >{outputRelPath || 'your configured output directory'}</code
-            >.</span
-          >
-        </div>
-      {:else if activeTab === 'deployment'}
-        <div class="selection-note">
-          <strong>Remote destination</strong><span
-            >The active connection’s remote root is used as the deployment
-            destination.</span
-          >
-        </div>
-        <div class="selection-note">
-          <strong>Deployment order</strong><span
-            >QuickFTP copies the remote files, uploads the build under temporary
-            names, checks it, then puts it in place. Other files on the server
-            are kept unless you choose to delete them.</span
-          >
-        </div>
+    <p class="hint">
+      {#if projectType === 'dotnet'}
+        {#if runtime === ''}
+          A portable build contains the native files of every system, which can
+          take hundreds of MB. Choose the server's system to leave out the
+          others.
+        {:else if runtime?.startsWith('win-')}
+          The server still needs .NET installed. On IIS, choose 32-bit if the
+          application pool allows 32-bit applications.
+        {:else if runtime}
+          The server still needs .NET installed.
+        {:else}
+          A build command of your own needs the output folder, relative to the
+          project folder.
+        {/if}
       {:else}
-        <div class="selection-note safety-note">
-          <strong>Backup safety</strong><span
-            >Unless you deploy without a backup, every file is copied to the
-            backup folder on this PC before QuickFTP replaces or deletes it.</span
-          >
-        </div>
+        The output folder holds the finished files, relative to the project
+        folder.
       {/if}
-
-      <div class="form-actions">
-        <button
-          type="button"
-          class="btn btn-ghost"
-          on:click={handleCancel}
-          disabled={saving}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          on:click={handleSave}
-          disabled={saving}
-        >
-          {saving ? 'Saving...' : 'Save Project'}
-        </button>
-      </div>
+    </p>
+    {#if $connections.length}
+      <fieldset class="field">
+        <legend>Published to</legend>
+        <div class="choices">
+          {#each $connections as connection (connection.id)}
+            <label class="check"
+              ><input
+                type="checkbox"
+                value={connection.id}
+                bind:group={publishesTo}
+              /><span class="ellipsis"
+                >{connection.name}{environmentShort(connection.environment)
+                  ? `, ${environmentShort(connection.environment)}`
+                  : ''}<span class="hint">, {connection.host}</span></span
+              ></label
+            >
+          {/each}
+        </div>
+      </fieldset>
+    {/if}
+    <div class="fields halves">
+      <label class="field"
+        ><span>Only publish these files</span><textarea
+          class="input mono"
+          rows="4"
+          bind:value={include}
+          placeholder={'Empty: everything\nwwwroot/**'}
+        ></textarea></label
+      >
+      <label class="field"
+        ><span>Never publish these files</span><textarea
+          class="input mono"
+          rows="4"
+          bind:value={exclude}
+          placeholder={'**/*.pdb\nmedia'}
+        ></textarea></label
+      >
     </div>
-  </div>
-</div>
+    <p class="hint">
+      One path or pattern per line. Files you never publish also stay as they
+      are on the server.
+    </p>
+    <label class="field"
+      ><span>Never delete these files on the server</span><textarea
+        class="input mono"
+        rows="4"
+        bind:value={keep}
+        placeholder={'start.sh\nlicenses'}
+      ></textarea></label
+    >
+    <p class="hint">
+      Kept even if you choose to delete files that are not in the build. *.sh
+      means the server folder itself, **/*.sh all folders. If the build contains
+      the file, it is still updated.
+    </p>
+  </form>
+  {#snippet footer()}
+    <button type="button" class="btn" disabled={saving} onclick={onclose}
+      >Cancel</button
+    >
+    <button
+      type="submit"
+      form="{id}-form"
+      class="btn btn-primary"
+      disabled={saving}>{saving ? 'Saving…' : 'Save'}</button
+    >
+  {/snippet}
+</Dialog>

@@ -1,7 +1,3 @@
-<script context="module" lang="ts">
-  export type { IconName } from '../icons';
-</script>
-
 <script lang="ts">
   import type { IconName } from '../icons';
   import {
@@ -36,9 +32,13 @@
     FolderTree,
     FolderUp,
     History,
+    Ellipsis,
     Info,
     LayoutDashboard,
     Loader,
+    Maximize2,
+    Minimize2,
+    PanelLeft,
     Pencil,
     Play,
     Plus,
@@ -54,10 +54,13 @@
     X,
   } from 'lucide-svelte';
 
-  export let name: IconName;
-  export let size = 16;
-  export let title = '';
-  export let spin = false;
+  interface Props {
+    name: IconName;
+    size?: number;
+    title?: string;
+    spin?: boolean;
+  }
+  let { name, size = 16, title = '', spin = false }: Props = $props();
 
   const icons: Record<IconName, typeof File> = {
     back: ArrowLeft,
@@ -107,35 +110,41 @@
     dotnet: Boxes,
     deploy: Rocket,
     transfer: ArrowUpDown,
+    maximize: Maximize2,
+    minimize: Minimize2,
+    more: Ellipsis,
+    panel: PanelLeft,
   };
 
-  $: IconComponent = icons[name] || File;
+  const Component = $derived(icons[name] ?? File);
 </script>
 
-<span
-  class="lucide-icon-wrap"
-  class:spin-anim={spin || name === 'loader'}
-  style="display: inline-flex; align-items: center; justify-content: center; line-height: 0;"
->
-  <svelte:component
-    this={IconComponent}
+<span class={['icon', { spin: spin || name === 'loader' }]}
+  ><Component
     {size}
     strokeWidth={1.8}
     aria-hidden={title ? undefined : 'true'}
     aria-label={title || undefined}
-  />
-</span>
+  /></span
+>
 
 <style>
-  .spin-anim {
-    animation: lucide-spin 1.5s linear infinite;
+  .icon {
+    display: inline-flex;
+    flex: none;
+    line-height: 0;
   }
-  @keyframes lucide-spin {
-    from {
-      transform: rotate(0deg);
-    }
+  .spin {
+    animation: spin 1.5s linear infinite;
+  }
+  @keyframes spin {
     to {
       transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation: none;
     }
   }
 </style>

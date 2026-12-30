@@ -1,36 +1,24 @@
 package storage
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ListConnections returns all saved connection profiles ordered by name.
 func (db *DB) ListConnections() ([]Connection, error) {
-	rows, err := db.Conn.Query(`SELECT id, name, host, port, protocol, username, remote_root, tls_verify, cred_target_key, created_at FROM connections ORDER BY name`)
+	rows, err := db.Conn.Query(`SELECT ` + connectionColumns + ` FROM connections ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Connection
 	for rows.Next() {
-		var c Connection
-		var protocolStr string
-		var tlsVerifyInt int
-		if err := rows.Scan(
-			&c.ID,
-			&c.Name,
-			&c.Host,
-			&c.Port,
-			&protocolStr,
-			&c.Username,
-			&c.RemoteRoot,
-			&tlsVerifyInt,
-			&c.CredTargetKey,
-			&c.CreatedAt,
-		); err != nil {
+		c, err := scanConnection(rows)
+		if err != nil {
 			return nil, err
 		}
-		c.Protocol = Protocol(protocolStr)
-		c.TLSVerify = tlsVerifyInt == 1
-		out = append(out, c)
+		out = append(out, *c)
 	}
 	return out, rows.Err()
 }
@@ -39,7 +27,7 @@ func (db *DB) ListConnections() ([]Connection, error) {
 func (db *DB) DeleteConnection(id int64) error {
 	res, err := db.Conn.Exec(`DELETE FROM connections WHERE id = ?`, id)
 	if err != nil {
-		return err
+		return keptForHistory("connection", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -66,14 +54,37 @@ func (db *DB) ListProjects() ([]Project, error) {
 		}
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, db.addLinks(out)
+}
+
+func (db *DB) addLinks(projects []Project) error {
+	rows, err := db.Conn.Query(`SELECT project_id, connection_id FROM project_connections`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	links := map[int64][]int64{}
+	for rows.Next() {
+		var project, connection int64
+		if err := rows.Scan(&project, &connection); err != nil {
+			return err
+		}
+		links[project] = append(links[project], connection)
+	}
+	for i := range projects {
+		projects[i].ConnectionIDs = links[projects[i].ID]
+	}
+	return rows.Err()
 }
 
 // DeleteProject removes a project profile by id.
 func (db *DB) DeleteProject(id int64) error {
 	res, err := db.Conn.Exec(`DELETE FROM projects WHERE id = ?`, id)
 	if err != nil {
-		return err
+		return keptForHistory("project", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -96,4 +107,12 @@ func (db *DB) ListDeployments(limit int, projectIDs ...int64) ([]Deployment, err
 	query += ` ORDER BY d.id DESC LIMIT ?`
 	args = append(args, limit)
 	return scanDeployments(db.Conn.Query(query, args...))
+}
+
+// keptForHistory explains why a profile with deployments cannot be deleted.
+func keptForHistory(kind string, err error) error {
+	if strings.Contains(err.Error(), "FOREIGN KEY constraint failed") {
+		return fmt.Errorf("this %s has deployment history, which is needed for rollback, so it is kept", kind)
+	}
+	return err
 }

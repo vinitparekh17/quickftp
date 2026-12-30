@@ -17,7 +17,7 @@ func appWithRun(t *testing.T, wroteToServer bool) (*App, int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.UpsertProject(&storage.Project{Name: "p", Type: "angular", LocalPath: ".", BuildCommand: "x", OutputRelPath: "dist"}); err != nil {
+	if err := db.SaveProject(&storage.Project{Name: "p", Type: "angular", LocalPath: ".", BuildCommand: "x", OutputRelPath: "dist"}); err != nil {
 		t.Fatal(err)
 	}
 	// A name that is not in the frontend's sample data.

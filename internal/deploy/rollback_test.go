@@ -16,7 +16,7 @@ func failedRun(t *testing.T) (*Service, *storage.Connection, int64) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.UpsertProject(&storage.Project{Name: "p", Type: "angular", LocalPath: t.TempDir(), BuildCommand: "exit 1", OutputRelPath: "dist"}); err != nil {
+	if err := db.SaveProject(&storage.Project{Name: "p", Type: "angular", LocalPath: t.TempDir(), BuildCommand: "exit 1", OutputRelPath: "dist"}); err != nil {
 		t.Fatal(err)
 	}
 	// Port 1 refuses connections at once, so reaching the network shows up as an error.

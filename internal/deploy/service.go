@@ -57,6 +57,10 @@ func (s *Service) DeployProject(ctx context.Context, projectName, connectionName
 	if err != nil {
 		return 0, err
 	}
+	keep, err := projecthandler.KeepMatcher(project.ArtifactRulesJSON)
+	if err != nil {
+		return 0, err
+	}
 	backupRoot := s.BackupRoot
 	if backupRoot == "" {
 		paths, err := storage.InitAppPaths()
@@ -102,7 +106,7 @@ func (s *Service) DeployProject(ctx context.Context, projectName, connectionName
 	if s.PhaseLog != nil {
 		s.PhaseLog("planning")
 	}
-	engine := transfer.Engine{DB: s.DB, StartedDeploymentID: deploymentID, Client: client, RemoteRoot: target.RemoteRoot, BackupRoot: backupRoot, BackupMode: opts.BackupMode, DeleteExtra: opts.DeleteExtra, Excluded: excluded, IISOfflinePage: opts.IISOfflinePage, IISShutdownDelay: opts.IISShutdownDelay, OnPhase: s.PhaseLog, OnLog: s.TransferLog, Gate: s.Gate, ConnectionID: connection.ID, ConnectionName: connection.Name, OnFileTransfer: s.TransferFile}
+	engine := transfer.Engine{DB: s.DB, StartedDeploymentID: deploymentID, Client: client, RemoteRoot: target.RemoteRoot, BackupRoot: backupRoot, BackupMode: opts.BackupMode, DeleteExtra: opts.DeleteExtra, Excluded: excluded, Keep: keep, IISOfflinePage: opts.IISOfflinePage, IISShutdownDelay: opts.IISShutdownDelay, OnPhase: s.PhaseLog, OnLog: s.TransferLog, Gate: s.Gate, ConnectionID: connection.ID, ConnectionName: connection.Name, OnFileTransfer: s.TransferFile}
 	_, err = engine.Deploy(ctx, project.ID, connection.ID, selected)
 	return deploymentID, err
 }

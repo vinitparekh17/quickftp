@@ -31,7 +31,7 @@ func backupTestApp(t *testing.T) *App {
 
 func sampleBackup(a *App) DataBackup {
 	s := a.GetSettings()
-	return DataBackup{Format: "quickftp", Version: 1, Connections: []BackupConnection{{Name: "server", Host: "example.com", Port: 21, Protocol: "ftps_explicit", Username: "deploy", RemoteRoot: "/", TLSVerify: true}}, Projects: []ProjectDTO{{Name: "site", ProjectType: "angular", LocalPath: "/projects/site", BuildCommand: "npm run build", OutputRelPath: "dist", ArtifactRulesJSON: `{"exclude":["*.map"]}`}}, Configuration: &s}
+	return DataBackup{Format: "quickftp", Version: 1, Connections: []BackupConnection{{Name: "server", Host: "example.com", Port: 21, Protocol: "ftps_explicit", Username: "deploy", RemoteRoot: "/", TLSVerify: true}}, Projects: []BackupProject{{Name: "site", ProjectType: "angular", LocalPath: "/projects/site", BuildCommand: "npm run build", OutputRelPath: "dist", ArtifactRulesJSON: `{"exclude":["*.map"]}`, Connections: []string{"server"}}}, Configuration: &s}
 }
 
 func TestBackupRoundTripAndMerge(t *testing.T) {
@@ -65,7 +65,7 @@ func TestBackupRoundTripAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exported.Projects[0].ID != 0 || exported.Configuration.DownloadConflict != "Skip" || !exported.Connections[0].TLSVerify {
+	if len(exported.Projects[0].Connections) != 1 || exported.Projects[0].Connections[0] != "server" || exported.Configuration.DownloadConflict != "Skip" || !exported.Connections[0].TLSVerify {
 		t.Fatal("round trip lost data")
 	}
 	exported.Connections[0].Host = "changed.example.com"
@@ -238,5 +238,48 @@ func TestEmptyBackupRoundTrip(t *testing.T) {
 	}
 	if _, err = a.importData(raw); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestBackupKeepsEnvironmentAndRejectsUnknownOnes(t *testing.T) {
+	a := backupTestApp(t)
+	b := sampleBackup(a)
+	b.Connections[0].Environment = "prod"
+	raw, _ := json.Marshal(b)
+	if _, err := a.importData(raw); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := a.db.GetConnectionByName("server"); err != nil || c.Environment != "prod" {
+		t.Fatalf("environment lost: %+v, %v", c, err)
+	}
+	b.Connections[0].Environment = "live"
+	raw, _ = json.Marshal(b)
+	if _, err := decodeBackup(raw); err == nil {
+		t.Fatal("unknown environment accepted")
+	}
+}
+
+func TestImportLinksOnlyTheSameServer(t *testing.T) {
+	a := backupTestApp(t)
+	// The connection "server" exists already, but publishes to another host.
+	if err := a.db.CreateConnection(&storage.Connection{Name: "server", Host: "other.example.com", Port: 21, Protocol: "ftp", Username: "deploy", RemoteRoot: "/", CredTargetKey: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(sampleBackup(a))
+	if _, err := a.importData(raw); err != nil {
+		t.Fatal(err)
+	}
+	projects, err := a.GetProjects()
+	if err != nil || len(projects) != 1 || len(projects[0].ConnectionIDs) != 0 {
+		t.Fatalf("project linked to a different server: %+v, %v", projects, err)
+	}
+
+	b := backupTestApp(t)
+	raw, _ = json.Marshal(sampleBackup(b))
+	if _, err := b.importData(raw); err != nil {
+		t.Fatal(err)
+	}
+	if projects, err = b.GetProjects(); err != nil || len(projects[0].ConnectionIDs) != 1 {
+		t.Fatalf("link was not imported: %+v, %v", projects, err)
 	}
 }

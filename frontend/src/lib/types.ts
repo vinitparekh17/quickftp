@@ -11,6 +11,11 @@ export interface ConnectionDTO {
   remoteRoot: string;
   tlsVerify: boolean;
   createdAt: string;
+  environment: string; // "dev", "test", "prod", or empty if not chosen
+  /** Empty if these server details were never tested. */
+  lastCheckAt?: string;
+  /** Empty if that login worked. */
+  lastCheckError?: string;
 }
 
 export interface ProjectDTO {
@@ -21,6 +26,8 @@ export interface ProjectDTO {
   buildCommand: string;
   outputRelPath: string;
   artifactRulesJson: string;
+  /** Changed with linkConnection; saveProject ignores them. */
+  connectionIds: number[];
 }
 
 export interface DeploymentDTO {
@@ -31,6 +38,7 @@ export interface DeploymentDTO {
   connectionId: number;
   connectionName?: string;
   connectionHost?: string;
+  connectionPort?: number;
   remoteRoot?: string;
   buildCommand?: string;
   outputRelPath?: string;
@@ -85,15 +93,13 @@ export interface DeployOptions {
   iisShutdownDelay: number; // milliseconds
 }
 
-export type Page =
-  | 'dashboard'
-  | 'activity'
-  | 'connections'
-  | 'projects'
-  | 'deploy'
-  | 'history'
-  | 'settings'
-  | 'files';
+/** A question that must be answered before something happens. */
+export interface Question {
+  title: string;
+  lines: string[];
+  action: string; // the button that agrees, named after what it does
+  danger?: boolean;
+}
 
 export interface RemoteFileDTO {
   path: string;

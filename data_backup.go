@@ -1,15 +1,18 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 	"quickftp/internal/creds"
+	"quickftp/internal/storage"
 )
 
 // BackupConnection deliberately has no password or machine-specific credential key.
@@ -21,6 +24,19 @@ type BackupConnection struct {
 	Username   string `json:"username"`
 	RemoteRoot string `json:"remoteRoot"`
 	TLSVerify  bool   `json:"tlsVerify"`
+	// Files from older versions have no environment.
+	Environment string `json:"environment,omitempty"`
+}
+
+// BackupProject names its connections, because IDs differ between PCs.
+type BackupProject struct {
+	Name              string   `json:"name"`
+	ProjectType       string   `json:"projectType"`
+	LocalPath         string   `json:"localPath"`
+	BuildCommand      string   `json:"buildCommand"`
+	OutputRelPath     string   `json:"outputRelPath"`
+	ArtifactRulesJSON string   `json:"artifactRulesJson"`
+	Connections       []string `json:"connections,omitempty"`
 }
 
 // UnmarshalJSON preserves an explicit opt-out and verifies certificates by default.
@@ -38,7 +54,7 @@ type DataBackup struct {
 	Format        string             `json:"format"`
 	Version       int                `json:"version"`
 	Connections   []BackupConnection `json:"connections"`
-	Projects      []ProjectDTO       `json:"projects"`
+	Projects      []BackupProject    `json:"projects"`
 	Configuration *SettingsDTO       `json:"configuration,omitempty"`
 }
 
@@ -49,7 +65,11 @@ type ImportResult struct {
 }
 
 func backupConnection(c ConnectionDTO) BackupConnection {
-	return BackupConnection{c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify}
+	return BackupConnection{c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, c.Environment}
+}
+
+func backupProject(p ProjectDTO) BackupProject {
+	return BackupProject{Name: p.Name, ProjectType: p.ProjectType, LocalPath: p.LocalPath, BuildCommand: p.BuildCommand, OutputRelPath: p.OutputRelPath, ArtifactRulesJSON: p.ArtifactRulesJSON}
 }
 
 func (a *App) backupData() ([]byte, error) {
@@ -62,12 +82,18 @@ func (a *App) backupData() ([]byte, error) {
 		return nil, err
 	}
 	settings := a.GetSettings()
-	backup := DataBackup{Format: "quickftp", Version: 1, Connections: make([]BackupConnection, 0, len(connections)), Projects: projects, Configuration: &settings}
+	backup := DataBackup{Format: "quickftp", Version: 1, Connections: make([]BackupConnection, 0, len(connections)), Projects: make([]BackupProject, 0, len(projects)), Configuration: &settings}
+	names := map[int64]string{}
 	for _, c := range connections {
+		names[c.ID] = c.Name
 		backup.Connections = append(backup.Connections, backupConnection(c))
 	}
-	for i := range backup.Projects {
-		backup.Projects[i].ID = 0
+	for _, p := range projects {
+		project := backupProject(p)
+		for _, id := range p.ConnectionIDs {
+			project.Connections = append(project.Connections, names[id])
+		}
+		backup.Projects = append(backup.Projects, project)
 	}
 	return json.MarshalIndent(backup, "", "  ")
 }
@@ -118,7 +144,7 @@ func decodeBackupFormat(raw []byte, format string) (*DataBackup, error) {
 	}
 	names := map[string]bool{}
 	for _, c := range b.Connections {
-		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Host) == "" || strings.TrimSpace(c.Username) == "" || c.Port < 1 || c.Port > 65535 || (c.Protocol != "ftp" && c.Protocol != "ftps_explicit") {
+		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Host) == "" || strings.TrimSpace(c.Username) == "" || c.Port < 1 || c.Port > 65535 || (c.Protocol != "ftp" && c.Protocol != "ftps_explicit") || !storage.ValidEnvironment(c.Environment) {
 			return nil, fmt.Errorf("invalid connection profile")
 		}
 		if names[c.Name] {
@@ -176,7 +202,7 @@ func (a *App) applyBackup(b *DataBackup) (*ImportResult, error) {
 	defer tx.Rollback()
 	result := &ImportResult{}
 	for _, c := range b.Connections {
-		res, e := tx.Exec(`INSERT INTO connections(name,host,port,protocol,username,remote_root,tls_verify,cred_target_key) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, creds.NewTargetKey())
+		res, e := tx.Exec(`INSERT INTO connections(name,host,port,protocol,username,remote_root,tls_verify,cred_target_key,environment) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING`, c.Name, c.Host, c.Port, c.Protocol, c.Username, c.RemoteRoot, c.TLSVerify, creds.NewTargetKey(), c.Environment)
 		if e != nil {
 			return nil, fmt.Errorf("import connection: %w", e)
 		}
@@ -199,6 +225,11 @@ func (a *App) applyBackup(b *DataBackup) (*ImportResult, error) {
 		if e != nil {
 			return nil, e
 		}
+		if n == 1 {
+			if e = linkImported(tx, p, b.Connections); e != nil {
+				return nil, fmt.Errorf("import project: %w", e)
+			}
+		}
 		result.Projects += int(n)
 		result.Skipped += 1 - int(n)
 	}
@@ -220,6 +251,24 @@ func (a *App) applyBackup(b *DataBackup) (*ImportResult, error) {
 		return nil, err
 	}
 	return result, nil
+}
+
+// linkImported links a new project to its connections. A connection that was kept
+// may have the same name but another server, so the server must match as well.
+func linkImported(tx *sql.Tx, p BackupProject, connections []BackupConnection) error {
+	for _, c := range connections {
+		if !slices.Contains(p.Connections, c.Name) {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO project_connections(project_id, connection_id)
+			SELECT p.id, c.id FROM projects p, connections c
+			WHERE p.name=? AND c.name=? AND c.host=? AND c.port=? AND c.username=? AND c.remote_root=?
+			ON CONFLICT DO NOTHING`,
+			p.Name, c.Name, c.Host, c.Port, c.Username, c.RemoteRoot); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ImportData only reads the file selected by the user. It never runs imported builds.

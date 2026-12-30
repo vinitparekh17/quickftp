@@ -88,6 +88,8 @@ func (db *DB) StartDeployment(projectID, connectionID int64, backupDir string) (
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return 0, fmt.Errorf("start deployment: project %d or connection %d no longer exists", projectID, connectionID)
 	}
+	// Whatever was deployed together stays together. The run does not depend on it.
+	_ = db.LinkConnection(projectID, connectionID, true)
 	return res.LastInsertId()
 }
 
@@ -151,6 +153,12 @@ func (db *DB) JournalFile(deploymentID int64, path, stage, status string, size i
 
 func (db *DB) PendingDeployments() ([]Deployment, error) {
 	return scanDeployments(db.Conn.Query(`SELECT ` + deploymentColumns + ` FROM deployments d WHERE d.status='running' ORDER BY d.id`))
+}
+
+// LatestDeployments returns the newest run of every project on every connection.
+func (db *DB) LatestDeployments() ([]Deployment, error) {
+	return scanDeployments(db.Conn.Query(`SELECT ` + deploymentColumns + ` FROM deployments d
+		WHERE d.id IN (SELECT MAX(id) FROM deployments GROUP BY project_id, connection_id) ORDER BY d.id DESC`))
 }
 
 func (db *DB) GetDeployment(id int64) (*Deployment, error) {
