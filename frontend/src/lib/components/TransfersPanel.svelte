@@ -1,8 +1,8 @@
 <script lang="ts">
   import { attempt } from '../actions';
   import {
-    groupTransfers,
     isActiveTransfer,
+    orderTransfers,
     pageItems,
     transferNeedsAttention,
   } from '../activityGroups';
@@ -41,30 +41,30 @@
       (item) => !connectionId || item.connectionId === connectionId
     )
   );
-  /** Batches stay together, and inside a batch the open questions come first. */
-  const ORDER: Record<string, number> = {
-    Waiting: 0,
-    Running: 1,
-    Queued: 2,
-    Failed: 3,
-    Interrupted: 4,
-  };
   const rows = $derived.by(() => {
     const accept = SHOW.find(([id]) => id === show)![2];
     const wanted = search.trim().toLowerCase();
-    return groupTransfers(scoped).flatMap((group) =>
-      group.entries
-        .filter(
-          (item) =>
-            accept(item) &&
-            `${item.remotePath} ${item.localPath} ${item.connectionName} ${item.status}`
-              .toLowerCase()
-              .includes(wanted)
-        )
-        .sort((a, b) => (ORDER[a.status] ?? 5) - (ORDER[b.status] ?? 5))
-        .map((item) => ({ item, group }))
+    return orderTransfers(
+      scoped.filter(
+        (item) =>
+          accept(item) &&
+          `${item.remotePath} ${item.localPath} ${item.connectionName} ${item.batchName} ${item.status}`
+            .toLowerCase()
+            .includes(wanted)
+      )
     );
   });
+  const sizes = $derived(
+    rows.reduce(
+      (counts, { section }) =>
+        counts.set(section, (counts.get(section) ?? 0) + 1),
+      new Map<string, number>()
+    )
+  );
+  /** Only worth its room if the list contains more than one. */
+  const manyConnections = $derived(
+    new Set(rows.map(({ item }) => item.connectionId)).size > 1
+  );
   const shown = $derived(pageItems(rows, page));
 
   $effect(() => {
@@ -127,13 +127,10 @@
         ></thead
       >
       <tbody>
-        {#each shown as { item, group }, index (item.id)}
-          {#if index === 0 || shown[index - 1].group.id !== group.id}
+        {#each shown as { item, section }, index (item.id)}
+          {#if index === 0 || shown[index - 1].section !== section}
             <tr class="group-row"
-              ><td colspan="4"
-                >{group.label}, {group.connectionName}, {group.entries.length}
-                {group.entries.length === 1 ? 'file' : 'files'}</td
-              ></tr
+              ><td colspan="4">{section} ({sizes.get(section)})</td></tr
             >
           {/if}
           <tr>
@@ -146,11 +143,15 @@
                         ? 'upload'
                         : 'download'}
                       size={13}
-                    /><span class="mono break">{item.remotePath}</span></span
+                    /><span class="mono break">{item.remotePath}</span
+                    >{#if manyConnections}<span class="hint nowrap"
+                        >{item.connectionName}</span
+                      >{/if}</span
                   ></summary
                 >
                 <p class="hint selectable">
-                  On this PC: {item.localPath}{#if item.verification}<br
+                  On this PC: {item.localPath}<br />Server: {item.connectionName}{#if item.batchName && !item.remotePath.endsWith(`/${item.batchName}`)}<br
+                    />Added with: {item.batchName}{/if}{#if item.verification}<br
                     />Checked by: {item.verification}{/if}
                 </p>
               </details>

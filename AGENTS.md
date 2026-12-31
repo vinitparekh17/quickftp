@@ -66,6 +66,10 @@ The application architecture spans four core milestones. The desktop shell and c
 - Never edit a released entry in `storage.migrations`; append a new step.
 - A run's server is the target saved in its `deployments` row, not the connection profile, which can be edited. `MarkRemoteWrite` must succeed before a run's first change to the server.
 - There is no way to deploy without a review, for any environment. `Engine.Deploy` only takes a `transfer.Review`, and `Service.Execute` compares the build and the server with it before a run is recorded. `changes` in `review.go` decides which differences count; the check after the backup only looks at files that will be replaced or deleted.
+- Manual transfers run strictly in the order they were added (`queue.go`): a worker takes a place in the `Gate` first and a job after that. The transfers list shows the same order.
+- Every manual transfer borrows its own connection (`FTPClient.Lane`), because one control connection moves one file at a time. A server that refuses another connection gets fewer. A refused login is remembered and not sent for every waiting file.
+- `Occupied` decides whether an upload would replace a file. A file only counts as missing if SIZE and a recent listing agree; never drop one of the two.
+- The review starts with the backup mode `without_excluded` (Subsequent). It must stay possible to roll back such a run, so nothing may ever write to or delete an excluded path.
 - A preparation is not a run: it is only recorded if it fails. Cancelling it leaves nothing behind.
 - The rules for production are enforced in `Service.check`. The frontend only shows them. An exception needs a reason and counts for one host and port.
 - Rollback rules live in `transfer.CheckRollback` and `deploy.Service.PlanRollback`. The frontend shows `canRollBack` and `rollbackBlocked`; it must not decide by itself.

@@ -148,22 +148,26 @@ Patterns are relative to the build output and remote deployment root. A
 literal folder such as `media` or `assets/` under **Never publish** excludes its contents too. Excluded
 paths are kept on the server during deployment.
 
-Choose a backup mode when starting a deployment:
+Choose the type of deployment in the review:
 
-- **All files on the server** (default) copies all remote files, including excluded paths.
+- **Subsequent (usual)** backs up the server files except those under
+  **Never publish these files**, for example large `assets` or `media` folders. A
+  deployment never changes those files, so it can still be rolled back.
+- **Full** also backs up the files the project never publishes. They are still not
+  published. Use it when you want a complete copy of the server folder.
 - **No backup** creates no local snapshot, keeps other server files, and disables
   rollback. Replacing an existing file requires the FTP server to support
   renaming over that file.
-- **All files, except those the project never publishes** skips the paths matched by
-  those patterns. Other files are backed up as usual.
+
+The review shows how many files, and how much, each choice backs up or leaves out.
 
 Select a run in **History** to see its summary, files and log. A run is recorded when you start it; a build that fails is recorded too, with its output. The summary shows the commit, the approved number of files and any exception for production. Historical text logs are paginated and can be deleted per run or all at once (**Tools → Delete all deployment logs**); deleting text logs does not remove deployment records, rollback journals, or backups.
 
-Browse, upload, download and delete files on a server in the **Server files** tab (`Ctrl+B`). Deleting there makes no backup. Uploads and downloads appear under **Transfers** at the bottom, grouped by batch, where you also answer what to do if a file already exists. **Clear finished** removes finished entries from that list and keeps queued, running and waiting ones.
+Browse, upload, download and delete files on a server in the **Server files** tab (`Ctrl+B`). Deleting there makes no backup. Uploads and downloads appear under **Transfers** at the bottom: what is moving now is on top, then questions about files that already exist, then the queue in the order in which it is worked off. **Clear finished** removes finished entries from that list and keeps queued, running and waiting ones.
 
 For a first .NET deployment, leave include patterns empty to publish the complete output directory, including dependencies, `.deps.json`, `.runtimeconfig.json`, native runtime assets, and generated `web.config`. Include/exclude rules are optional restrictions, not a required list of DLLs.
 
-Directory uploads validate files first, persist queue admission once, emit one queue-update event, and use a bounded number of workers. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployment SHA-256 verification remains unchanged.
+Directory uploads validate all files first and save the queue once. **Tools → Options → Transfers at the same time** (1 to 5) sets how many files move at once; each uses its own connection. If the server allows fewer connections, QuickFTP uses fewer and says so in the application log. A higher number helps with many small files, especially on a distant server. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployments still check SHA-256 and send one file at a time.
 
 ### 3. Running a Deployment
 1. Choose the project, check the connection next to it, then choose **Review deployment…** (`Ctrl+Shift+D`).

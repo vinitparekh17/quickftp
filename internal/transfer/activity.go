@@ -77,32 +77,37 @@ type ActivityClient interface {
 }
 
 type ActivityManager struct {
-	mu              sync.Mutex
-	workers         sync.WaitGroup
-	closed          bool
-	path            string
-	entries         []Activity
-	clients         map[string]ActivityClient
-	cancels         map[string]context.CancelFunc
-	conflicts       map[string]chan string
-	downloads       map[string]*downloadJob
-	downloadQueue   list.List
-	downloadWorkers int
-	Gate            *Gate
-	OnChange        func(Activity)
-	OnBatchChange   func([]Activity)
-	OnLog           func(string, string)
+	mu            sync.Mutex
+	workers       sync.WaitGroup
+	closed        bool
+	path          string
+	entries       []Activity
+	clients       map[string]ActivityClient
+	cancels       map[string]context.CancelFunc
+	jobs          map[string]*transferJob
+	queue         list.List
+	queueWorkers  int
+	nextOrder     uint64
+	ctx           context.Context // ends when the manager closes
+	stop          context.CancelFunc
+	saving        bool
+	saveTook      time.Duration
+	Gate          *Gate
+	OnChange      func(Activity)
+	OnBatchChange func([]Activity)
+	OnLog         func(string, string)
 }
 
 func OpenActivityManager(file string, gate *Gate) *ActivityManager {
+	ctx, stop := context.WithCancel(context.Background())
 	m := &ActivityManager{
-		path:      file,
-		Gate:      gate,
-		entries:   make([]Activity, 0),
-		clients:   make(map[string]ActivityClient),
-		cancels:   make(map[string]context.CancelFunc),
-		conflicts: make(map[string]chan string),
-		downloads: make(map[string]*downloadJob),
+		ctx: ctx, stop: stop,
+		path:    file,
+		Gate:    gate,
+		entries: make([]Activity, 0),
+		clients: make(map[string]ActivityClient),
+		cancels: make(map[string]context.CancelFunc),
+		jobs:    make(map[string]*transferJob),
 	}
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
@@ -162,6 +167,8 @@ func (m *ActivityManager) persistLocked() error {
 	if m.path == "" {
 		return nil
 	}
+	started := time.Now()
+	defer func() { m.saveTook = time.Since(started) }()
 	if err := os.MkdirAll(filepath.Dir(m.path), 0700); err != nil {
 		return err
 	}
@@ -171,7 +178,7 @@ func (m *ActivityManager) persistLocked() error {
 			unfinished = append(unfinished, entry)
 		}
 	}
-	data, err := json.MarshalIndent(activityFile{Version: 1, Entries: unfinished}, "", "  ")
+	data, err := json.Marshal(activityFile{Version: 1, Entries: unfinished})
 	if err != nil {
 		return err
 	}
@@ -211,6 +218,18 @@ func (m *ActivityManager) pruneHistoryLocked() {
 	m.entries = keep
 }
 
+// note changes a transfer without telling the window; its next message does.
+func (m *ActivityManager) note(id string, fn func(*Activity)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.entries {
+		if m.entries[i].ID == id {
+			fn(&m.entries[i])
+			return
+		}
+	}
+}
+
 func (m *ActivityManager) update(id string, persist bool, fn func(*Activity)) {
 	m.mu.Lock()
 	var item Activity
@@ -224,7 +243,7 @@ func (m *ActivityManager) update(id string, persist bool, fn func(*Activity)) {
 		}
 	}
 	if found && persist {
-		m.persistLocked()
+		m.persistSoonLocked()
 	}
 	m.mu.Unlock()
 	if found && m.OnChange != nil {
@@ -287,10 +306,18 @@ func (m *ActivityManager) AddDownloadsWithin(connID int64, connName, root string
 		entries = append(entries, a)
 	}
 
+	if err := m.admit(entries, client); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// admit saves all files in one durable operation and starts workers after that.
+func (m *ActivityManager) admit(entries []Activity, client ActivityClient) error {
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, errors.New("transfer manager is closed")
+		return errors.New("transfer manager is closed")
 	}
 	previous := m.entries
 	all := make([]Activity, 0, len(entries)+len(previous))
@@ -301,14 +328,15 @@ func (m *ActivityManager) AddDownloadsWithin(connID int64, connName, root string
 	if err := m.persistLocked(); err != nil {
 		m.entries = previous
 		m.mu.Unlock()
-		return nil, fmt.Errorf("save download queue: %w", err)
+		return fmt.Errorf("save transfer queue: %w", err)
 	}
 	m.pruneHistoryLocked()
 	for _, entry := range entries {
 		ctx, cancel := context.WithCancel(context.Background())
+		m.nextOrder++
 		m.cancels[entry.ID] = cancel
 		m.clients[entry.ID] = client
-		m.downloads[entry.ID] = &downloadJob{activity: entry, ctx: ctx}
+		m.jobs[entry.ID] = &transferJob{activity: entry, ctx: ctx, order: m.nextOrder}
 	}
 	m.mu.Unlock()
 
@@ -320,15 +348,15 @@ func (m *ActivityManager) AddDownloadsWithin(connID int64, connName, root string
 		}
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if !m.closed {
 		for _, entry := range entries {
-			if job := m.downloads[entry.ID]; job != nil {
-				m.scheduleDownloadLocked(job)
+			if job := m.jobs[entry.ID]; job != nil {
+				m.scheduleLocked(job)
 			}
 		}
 	}
-	m.mu.Unlock()
-	return entries, nil
+	return nil
 }
 
 func prepareUpload(connID int64, connName, remote, local, policy string, client ActivityClient, batch ...TransferBatch) (Activity, error) {
@@ -368,35 +396,21 @@ func prepareUpload(connID int64, connName, remote, local, policy string, client 
 }
 
 func (m *ActivityManager) AddUpload(connID int64, connName, remote, local, policy string, client ActivityClient, batch ...TransferBatch) (Activity, error) {
-	a, err := prepareUpload(connID, connName, remote, local, policy, client, batch...)
+	var own TransferBatch
+	if len(batch) > 0 {
+		own = batch[0]
+	}
+	entries, err := m.AddUploads(connID, connName, []UploadRequest{{RemotePath: remote, LocalPath: local}}, policy, client, own)
 	if err != nil {
 		return Activity{}, err
 	}
-	id := a.ID
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return Activity{}, errors.New("transfer manager is closed")
-	}
-	m.workers.Add(1)
-	m.prependEntryLocked(a)
-	m.clients[id] = client
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancels[id] = cancel
-	m.persistLocked()
-	m.mu.Unlock()
-	if m.OnChange != nil {
-		m.OnChange(a)
-	}
-	go m.runUpload(ctx, a)
-	return a, nil
+	return entries[0], nil
 }
 
 // UploadRequest describes one file in a validated directory upload.
 type UploadRequest struct{ RemotePath, LocalPath string }
 
-// AddUploads admits a directory in one durable operation. Workers start only
-// after the full queue snapshot has been written, avoiding N full-history writes.
+// AddUploads checks every file before the first one is admitted.
 func (m *ActivityManager) AddUploads(connID int64, connName string, requests []UploadRequest, policy string, client ActivityClient, batch TransferBatch) ([]Activity, error) {
 	entries := make([]Activity, 0, len(requests))
 	for _, request := range requests {
@@ -409,169 +423,110 @@ func (m *ActivityManager) AddUploads(connID int64, connName string, requests []U
 	if len(entries) == 0 {
 		return entries, nil
 	}
-	contexts := make([]context.Context, len(entries))
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return nil, errors.New("transfer manager is closed")
-	}
-	previous := m.entries
-	all := make([]Activity, 0, len(entries)+len(m.entries))
-	for i := len(entries) - 1; i >= 0; i-- {
-		all = append(all, entries[i])
-	}
-	m.entries = append(all, m.entries...)
-	for i, entry := range entries {
-		ctx, cancel := context.WithCancel(context.Background())
-		contexts[i] = ctx
-		m.cancels[entry.ID] = cancel
-		m.clients[entry.ID] = client
-	}
-	m.pruneHistoryLocked()
-	if err := m.persistLocked(); err != nil {
-		m.entries = previous
-		for _, entry := range entries {
-			m.cancels[entry.ID]()
-			delete(m.cancels, entry.ID)
-			delete(m.clients, entry.ID)
-		}
-		m.mu.Unlock()
-		return nil, fmt.Errorf("save directory upload queue: %w", err)
-	}
-	m.workers.Add(len(entries))
-	m.mu.Unlock()
-	if m.OnBatchChange != nil {
-		m.OnBatchChange(entries)
-	} else if m.OnChange != nil {
-		for _, entry := range entries {
-			m.OnChange(entry)
-		}
-	}
-	workers := 2
-	if m.Gate != nil {
-		workers = m.Gate.Limit()
-	}
-	if workers > len(entries) {
-		workers = len(entries)
-	}
-	jobs := make(chan int, len(entries))
-	for index := range entries {
-		jobs <- index
-	}
-	close(jobs)
-	for range workers {
-		go func() {
-			for index := range jobs {
-				m.runUpload(contexts[index], entries[index])
-			}
-		}()
+	if err := m.admit(entries, client); err != nil {
+		return nil, err
 	}
 	return entries, nil
 }
 
-func (m *ActivityManager) runUpload(ctx context.Context, a Activity) {
-	defer m.workers.Done()
-	m.mu.Lock()
-	client := m.clients[a.ID]
-	m.mu.Unlock()
-	if client == nil {
-		m.finish(a.ID, "Failed", errors.New("transfer connection unavailable"))
-		return
+// connect gives a transfer a connection of its own if the client supports it.
+func connect(ctx context.Context, client ActivityClient) (ActivityClient, func(), error) {
+	if ftpClient, ok := client.(*FTPClient); ok {
+		return ftpClient.Lane(ctx)
 	}
-	defer m.releaseClient(a.ID, client)
+	return client, func() {}, nil
+}
 
-	parent := path.Dir(a.RemotePath)
-	if parent == "." || parent == "" {
-		parent = "/"
+// remoteLookup returns a function that tells whether a remote file exists.
+func remoteLookup(ctx context.Context, client ActivityClient) func(string) (bool, error) {
+	if c, ok := client.(*FTPClient); ok {
+		return func(name string) (bool, error) { return c.Occupied(ctx, name) }
 	}
-	listing, e := client.ListDirectory(ctx, parent)
-	if e != nil && !errors.Is(e, ErrNotFound) {
+	listings := make(map[string][]RemoteFile)
+	return func(name string) (bool, error) {
+		dir := path.Dir(name)
+		listing, ok := listings[dir]
+		if !ok {
+			var err error
+			if listing, err = client.ListDirectory(ctx, dir); err != nil && !errors.Is(err, ErrNotFound) {
+				return false, err
+			}
+			listings[dir] = listing
+		}
+		for _, f := range listing {
+			if f.Path == name {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+}
+
+func (m *ActivityManager) runUpload(job *transferJob, client ActivityClient) {
+	ctx, a := job.ctx, job.activity
+	fail := func(err error) {
 		if ctx.Err() != nil {
 			m.finish(a.ID, "Cancelled", ctx.Err())
 		} else {
-			m.finish(a.ID, "Failed", e)
+			m.finish(a.ID, "Failed", err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		fail(err)
 		return
 	}
-	exists := false
-	for _, f := range listing {
-		if f.Path == a.RemotePath {
-			exists = true
-			break
-		}
+	if client == nil {
+		fail(errors.New("transfer connection unavailable"))
+		return
 	}
-	policy := a.ConflictPolicy
+	policy := job.policy
+	if policy == "" {
+		policy = a.ConflictPolicy
+	}
 	if policy == "" {
 		policy = "Ask"
 	}
-	didWait := false
-	if exists && policy == "Ask" {
-		didWait = true
-		ch := make(chan string, 1)
-		m.mu.Lock()
-		m.conflicts[a.ID] = ch
-		m.mu.Unlock()
-		m.update(a.ID, true, func(x *Activity) {
-			x.Status = "Waiting"
-			x.Error = "Remote destination already exists"
-		})
-		m.log("CONFLICT", a.RemotePath+" already exists remotely")
-		select {
-		case policy = <-ch:
-		case <-ctx.Done():
-			m.finish(a.ID, "Cancelled", ctx.Err())
-			return
-		}
-	}
-	if exists && policy == "Skip" {
+	if job.policy == "Skip" {
 		m.finish(a.ID, "Skipped", nil)
 		return
 	}
-	latest := listing
-	if didWait {
-		var verifyErr error
-		latest, verifyErr = client.ListDirectory(ctx, parent)
-		if verifyErr != nil {
-			m.finish(a.ID, "Failed", fmt.Errorf("could not recheck remote conflict: %w", verifyErr))
+	client, done, err := connect(ctx, client)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer done()
+
+	remote := a.RemotePath
+	if policy != "Overwrite" {
+		occupied := remoteLookup(ctx, client)
+		exists, err := occupied(remote)
+		if err != nil {
+			fail(err)
 			return
 		}
-	}
-	remote := a.RemotePath
-	if exists && policy == "Rename" {
-		ext := path.Ext(remote)
-		base := strings.TrimSuffix(remote, ext)
-		for i := 1; ; i++ {
-			candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
-			found := false
-			for _, f := range latest {
-				if f.Path == candidate {
-					found = true
-					break
+		switch {
+		case exists && policy == "Skip":
+			m.finish(a.ID, "Skipped", nil)
+			return
+		case exists && policy == "Rename":
+			ext := path.Ext(remote)
+			base := strings.TrimSuffix(remote, ext)
+			for i := 1; exists; i++ {
+				remote = fmt.Sprintf("%s (%d)%s", base, i, ext)
+				if exists, err = occupied(remote); err != nil {
+					fail(err)
+					return
 				}
 			}
-			if !found {
-				remote = candidate
-				break
-			}
-		}
-	}
-	for _, f := range latest {
-		if f.Path == remote && policy != "Overwrite" {
-			m.finish(a.ID, "Failed", errors.New("remote destination appeared before upload; retry to resolve conflict"))
+		case exists:
+			m.log("CONFLICT", a.RemotePath+" already exists remotely")
+			m.park(job, "Remote destination already exists")
 			return
 		}
 	}
-	release := func() {}
-	if m.Gate != nil {
-		release, e = m.Gate.Acquire(ctx)
-		if e != nil {
-			m.finish(a.ID, "Cancelled", e)
-			return
-		}
-	}
-	defer release()
 
-	m.update(a.ID, true, func(x *Activity) { x.Status = "Running" })
+	m.update(a.ID, true, func(x *Activity) { x.Status, x.Error = "Running", "" })
 	info, err := os.Lstat(a.LocalPath)
 	if err != nil {
 		m.finish(a.ID, "Failed", err)
@@ -595,7 +550,7 @@ func (m *ActivityManager) runUpload(ctx context.Context, a Activity) {
 	}
 	err = client.Upload(ctx, remote, r)
 	closeErr := f.Close()
-	m.update(a.ID, false, func(x *Activity) { x.Bytes = r.n })
+	m.note(a.ID, func(x *Activity) { x.Bytes = r.n })
 	if err == nil {
 		err = closeErr
 	}
@@ -622,7 +577,7 @@ func (m *ActivityManager) runUpload(ctx context.Context, a Activity) {
 		}
 		if sizeErr != nil {
 			// SIZE is not universal; preserve the listing-based verification fallback.
-			listing, err = client.ListDirectory(ctx, path.Dir(remote))
+			listing, err := client.ListDirectory(ctx, path.Dir(remote))
 			if err != nil {
 				m.finish(a.ID, "Failed", fmt.Errorf("upload sent but verification unavailable: %w", err))
 				return
@@ -635,7 +590,7 @@ func (m *ActivityManager) runUpload(ctx context.Context, a Activity) {
 			}
 		}
 	} else {
-		listing, err = client.ListDirectory(ctx, path.Dir(remote))
+		listing, err := client.ListDirectory(ctx, path.Dir(remote))
 		if err != nil {
 			m.finish(a.ID, "Failed", fmt.Errorf("upload sent but verification unavailable: %w", err))
 			return
@@ -652,14 +607,14 @@ func (m *ActivityManager) runUpload(ctx context.Context, a Activity) {
 		m.finish(a.ID, "Failed", errors.New("upload sent, but remote size verification did not pass"))
 		return
 	}
-	m.update(a.ID, false, func(x *Activity) {
+	m.note(a.ID, func(x *Activity) {
 		x.RemotePath = remote
 		x.Verification = "remote size"
 	})
 	m.finish(a.ID, "Completed", nil)
 }
 
-func (m *ActivityManager) runDownload(job *downloadJob, client ActivityClient) {
+func (m *ActivityManager) runDownload(job *transferJob, client ActivityClient) {
 	ctx, a := job.ctx, job.activity
 	if err := ctx.Err(); err != nil {
 		m.finish(a.ID, "Cancelled", err)
@@ -683,30 +638,24 @@ func (m *ActivityManager) runDownload(job *downloadJob, client ActivityClient) {
 	_, statErr := os.Lstat(a.LocalPath)
 	exists := statErr == nil
 	if exists && policy == "Ask" {
-		m.mu.Lock()
-		job.waiting = true
-		m.mu.Unlock()
-		m.update(a.ID, true, func(x *Activity) {
-			x.Status = "Waiting"
-			x.Error = "Destination already exists"
-		})
 		m.log("CONFLICT", a.RemotePath+" → "+a.LocalPath)
+		m.park(job, "Destination already exists")
 		return
 	}
 	if policy == "Skip" && (exists || job.policy != "") {
 		m.finish(a.ID, "Skipped", nil)
 		return
 	}
-	release := func() {}
-	if m.Gate != nil {
-		var e error
-		release, e = m.Gate.Acquire(ctx)
-		if e != nil {
-			m.finish(a.ID, "Cancelled", e)
-			return
+	client, done, err := connect(ctx, client)
+	if err != nil {
+		if ctx.Err() != nil {
+			m.finish(a.ID, "Cancelled", ctx.Err())
+		} else {
+			m.finish(a.ID, "Failed", err)
 		}
+		return
 	}
-	defer release()
+	defer done()
 
 	m.update(a.ID, true, func(x *Activity) {
 		x.Status = "Running"
@@ -756,7 +705,7 @@ func (m *ActivityManager) runDownload(job *downloadJob, client ActivityClient) {
 	}
 	err = client.Download(ctx, a.RemotePath, count)
 	closeErr := f.Close()
-	m.update(a.ID, false, func(x *Activity) { x.Bytes = count.n })
+	m.note(a.ID, func(x *Activity) { x.Bytes = count.n })
 	if err == nil {
 		err = closeErr
 	}
@@ -781,7 +730,7 @@ func (m *ActivityManager) runDownload(job *downloadJob, client ActivityClient) {
 		if publishErr != nil {
 			err = publishErr
 		} else {
-			m.update(a.ID, false, func(x *Activity) {
+			m.note(a.ID, func(x *Activity) {
 				x.LocalPath = target
 				x.Verification = "size"
 				if a.Total == 0 {
@@ -825,12 +774,9 @@ func (m *ActivityManager) finish(id, status string, err error) {
 		delete(m.cancels, id)
 	}
 	delete(m.clients, id)
-	delete(m.conflicts, id)
-	delete(m.downloads, id)
+	delete(m.jobs, id)
 	m.pruneHistoryLocked()
-	if !m.closed {
-		m.persistLocked()
-	}
+	m.persistSoonLocked()
 	m.mu.Unlock()
 
 	if found && m.OnChange != nil {
@@ -847,58 +793,40 @@ func (m *ActivityManager) finish(id, status string, err error) {
 	}
 }
 
-// releaseClient closes one-shot clients when their activity ends. Directory
-// uploads share an FTPClient across many activities, so keep that connection
-// alive until the last activity using it has finished.
-func (m *ActivityManager) releaseClient(id string, client ActivityClient) {
-	if client == nil {
-		return
-	}
-	closer, ok := client.(io.Closer)
-	if !ok {
-		return
-	}
+// releaseClient closes one-shot clients when their activity ends. An FTPClient
+// serves many activities; its idle connections close themselves after a while.
+func (m *ActivityManager) releaseClient(client ActivityClient) {
 	if ftpClient, ok := client.(*FTPClient); ok {
 		m.mu.Lock()
-		delete(m.clients, id)
-		inUse := false
-		for _, other := range m.clients {
-			if otherFTP, ok := other.(*FTPClient); ok && otherFTP == ftpClient {
-				inUse = true
-				break
-			}
-		}
 		closed := m.closed
 		m.mu.Unlock()
 		if closed {
 			_ = ftpClient.Close()
-			return
 		}
-		if inUse {
-			return
-		}
-		ftpClient.CloseWhenIdle(30 * time.Second)
 		return
 	}
-	_ = closer.Close()
+	if closer, ok := client.(io.Closer); ok {
+		_ = closer.Close()
+	}
 }
 
 // Close stops admission and waits for workers to release files and connections.
 func (m *ActivityManager) Close() {
 	m.mu.Lock()
 	m.closed = true
+	m.stop()
 	for _, cancel := range m.cancels {
 		cancel()
 	}
 	var pending []string
-	for id := range m.downloads {
-		if m.removePendingDownloadLocked(id) {
+	for id := range m.jobs {
+		if m.removePendingLocked(id) {
 			pending = append(pending, id)
 		}
 	}
 	m.mu.Unlock()
 	for _, id := range pending {
-		m.cancelPendingDownload(id)
+		m.cancelPending(id)
 	}
 	m.workers.Wait()
 	m.mu.Lock()
@@ -914,14 +842,14 @@ func (m *ActivityManager) Cancel(id string) error {
 		return errors.New("transfer is not active")
 	}
 	c()
-	pending := m.removePendingDownloadLocked(id)
+	pending := m.removePendingLocked(id)
 	if pending {
 		m.workers.Add(1)
 	}
 	m.mu.Unlock()
 	if pending {
 		defer m.workers.Done()
-		m.cancelPendingDownload(id)
+		m.cancelPending(id)
 	}
 	return nil
 }
@@ -933,24 +861,14 @@ func (m *ActivityManager) ResolveConflict(id, policy string) error {
 		return errors.New("invalid conflict resolution policy")
 	}
 	m.mu.Lock()
-	if job := m.downloads[id]; job != nil && job.waiting && job.policy == "" && !m.closed {
-		job.policy = policy
-		if !job.running {
-			m.scheduleDownloadLocked(job)
-		}
-		m.mu.Unlock()
-		return nil
-	}
-	ch := m.conflicts[id]
-	delete(m.conflicts, id)
-	m.mu.Unlock()
-	if ch == nil {
+	defer m.mu.Unlock()
+	job := m.jobs[id]
+	if job == nil || !job.waiting || job.policy != "" || m.closed {
 		return errors.New("transfer is not waiting for a conflict decision")
 	}
-	m.update(id, true, func(x *Activity) { x.Error = "" })
-	select {
-	case ch <- policy:
-	default:
+	job.policy = policy
+	if !job.running {
+		m.scheduleLocked(job)
 	}
 	return nil
 }

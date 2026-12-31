@@ -3,10 +3,11 @@
   import { closeReview, editConnection, editProject } from '../actions';
   import {
     DEPLOYMENT_STAGES,
+    formatBytes,
     formatDateTime,
     resolveStageState,
   } from '../deploymentUtils';
-  import { commitText, groupFiles } from '../reviewList';
+  import { backupText, commitText, groupFiles } from '../reviewList';
   import { environmentLabel, securityLabel } from '../selectionScope';
   import {
     activeDeployment,
@@ -24,7 +25,7 @@
   import ProductionRules from './ProductionRules.svelte';
   import ReviewFiles from './ReviewFiles.svelte';
 
-  let backupMode = $state<ApprovalDTO['backupMode']>('all');
+  let backupMode = $state<ApprovalDTO['backupMode']>('without_excluded');
   let deleteExtra = $state(false);
   let offline = $state(false);
   let offlineSeconds = $state(1.5);
@@ -77,7 +78,7 @@
     void connection?.id;
     void project?.id;
     deleteExtra = false;
-    backupMode = 'all';
+    backupMode = 'without_excluded';
   });
   $effect(() => {
     void plan?.id;
@@ -263,15 +264,13 @@
 
     <div class="choices-row">
       <label class="field"
-        ><span>Backup before the change</span><select
+        ><span>Type of deployment</span><select
           class="input"
           data-focus
           bind:value={backupMode}
         >
-          <option value="all">All files on the server</option>
-          <option value="without_excluded"
-            >All files, except those the project never publishes</option
-          >
+          <option value="without_excluded">Subsequent (usual)</option>
+          <option value="all">Full, with a backup of everything</option>
           <option value="none">No backup</option>
         </select></label
       >
@@ -283,6 +282,9 @@
         /><span>Delete server files that are not in this build</span></label
       >
     </div>
+    {#if backupMode !== 'none'}
+      <p class="hint">{backupText(plan.files, backupMode, formatBytes)}</p>
+    {/if}
     {#if backupMode === 'none' && !production}
       <p class="notice notice-warning">
         Without a backup this deployment cannot be rolled back.
@@ -342,7 +344,9 @@
         <li>
           {backupMode === 'none'
             ? 'No backup is made.'
-            : 'Server files are copied to the backup folder on this PC.'}
+            : backupMode === 'all'
+              ? 'All server files are copied to the backup folder on this PC.'
+              : 'Server files are copied to the backup folder on this PC, except those this project never publishes.'}
         </li>
         <li>
           New files are uploaded under temporary names, read back and compared.

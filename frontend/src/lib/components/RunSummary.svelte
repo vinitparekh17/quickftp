@@ -230,6 +230,10 @@
               >Copy path</button
             >
           </span>
+          {#if run.backupMode === 'without_excluded'}<span class="hint"
+              >Without the files this project never publishes; this run did not
+              change them.</span
+            >{/if}
         {:else}
           {running ? 'Not made yet' : 'None'}
         {/if}

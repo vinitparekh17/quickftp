@@ -861,6 +861,7 @@ func (a *App) explorerClient(c *storage.Connection) (*transfer.FTPClient, error)
 		}
 		_ = existing.Close()
 	}
+	client.OnNotice = func(line string) { a.activity.RecordLog("INFO", line) }
 	a.explorerClients[c.ID] = client
 	return client, nil
 }

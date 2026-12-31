@@ -41,3 +41,21 @@ export function approvedText(
 ): string {
   return `${files.new} new, ${files.replaced} replaced, ${files.deleted} deleted, ${files.kept} kept`;
 }
+
+/** What the backup contains and what it leaves out. */
+export function backupText(
+  files: ReviewFileDTO[],
+  mode: 'all' | 'without_excluded',
+  bytes: (n: number) => string
+): string {
+  const onServer = files.filter((file) => file.change !== 'new');
+  const excluded = onServer.filter((file) => file.protected === 'excluded');
+  const size = (list: ReviewFileDTO[]) =>
+    `${list.length} ${list.length === 1 ? 'file' : 'files'}, ${bytes(list.reduce((sum, file) => sum + file.serverSize, 0))}`;
+  if (!onServer.length) return 'The server folder is empty.';
+  if (!excluded.length)
+    return `Backs up all server files (${size(onServer)}). None of them is on the list of files this project never publishes.`;
+  if (mode === 'all')
+    return `Backs up all server files (${size(onServer)}). Files this project never publishes are still not published.`;
+  return `Backs up ${size(onServer.filter((file) => file.protected !== 'excluded'))}. Not backed up: ${size(excluded)} that this project never publishes. The deployment does not change them, so it can still be rolled back.`;
+}

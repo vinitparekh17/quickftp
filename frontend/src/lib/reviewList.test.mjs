@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { commitText, groupFiles, outcomeOf } from './reviewList.ts';
+import { backupText, commitText, groupFiles, outcomeOf } from './reviewList.ts';
 
 const file = (path, change, deletable = false) => ({ path, change, deletable });
 const files = [
@@ -32,5 +32,19 @@ assert.equal(commitText(commit), '8f2c1ab on main, clean');
 assert.equal(
   commitText({ ...commit, branch: '', dirty: true }),
   '8f2c1ab, plus uncommitted changes'
+);
+const size = (n) => `${n} B`;
+const server = [
+  { change: 'new', serverSize: 0, protected: '' },
+  { change: 'replaced', serverSize: 10, protected: '' },
+  { change: 'extra', serverSize: 900, protected: 'excluded' },
+];
+assert.match(
+  backupText(server, 'without_excluded', size),
+  /^Backs up 1 file, 10 B\. Not backed up: 1 file, 900 B /
+);
+assert.match(
+  backupText(server, 'all', size),
+  /^Backs up all server files \(2 files, 910 B\)/
 );
 console.log('reviewList tests passed');

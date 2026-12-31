@@ -279,12 +279,72 @@ legend {
   margin-bottom: 3px;
   padding: 0;
 }
-.choices {
-  display: grid;
-  max-height: 92px;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px 14px;
-  overflow: auto;
+.multi {
+  display: flex;
+  height: auto;
+  min-height: 30px;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.multi-value {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 3px 14px;
+}
+.multi-item {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.multi-list {
+  position: fixed;
+  inset: auto;
+  overflow-y: auto;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  color: inherit;
+}
+.multi-list:popover-open {
+  animation: drop 120ms var(--ease);
+}
+.multi-list > .input {
+  width: 100%;
+  margin-bottom: 4px;
+}
+.multi-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+.multi-row:hover,
+.multi-row:focus-within {
+  background: var(--accent-light);
+}
+.multi-row > input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.multi-row > .environment {
+  width: 58px;
+  padding: 0;
+  text-align: center;
+}
+.multi-name {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  line-height: 1.35;
 }
 .input:focus {
   border-color: var(--accent);
@@ -948,6 +1008,9 @@ progress {
 .grid .icon {
   vertical-align: -2px;
 }
+td progress {
+  margin-right: 8px;
+}
 .group-row td {
   background: var(--side);
   color: var(--text-soft);
@@ -1114,7 +1177,7 @@ progress {
   gap: 8px 18px;
 }
 .choices-row .field {
-  flex: 0 1 230px;
+  flex: 0 1 250px;
 }
 .choices-row .check {
   padding-bottom: 5px;

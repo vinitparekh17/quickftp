@@ -32,6 +32,45 @@ function finish(status: 'idle' | 'completed' | 'failed' | 'cancelled') {
   deployStatus.set(status);
 }
 
+// A folder of small files sends thousands of events per second. The window is
+// brought up to date ten times per second instead.
+const changed = new Map<string, TransferDTO>();
+let logged: { [key: string]: string }[] = [];
+let timer: ReturnType<typeof setTimeout> | undefined;
+const UNFINISHED = [
+  'Queued',
+  'Running',
+  'Waiting',
+  'Interrupted',
+  'Failed',
+  'Cancelled',
+];
+function later() {
+  timer ??= setTimeout(flush, 100);
+}
+function flush() {
+  timer = undefined;
+  if (logged.length) {
+    const lines = logged.slice(-1000) as any[];
+    logged = [];
+    activityLogs.update((xs) => [...xs, ...lines].slice(-1000));
+  }
+  if (!changed.size) return;
+  const updates = new Map(changed);
+  changed.clear();
+  transfers.update((current) => {
+    const known = current.map((item) => {
+      const update = updates.get(item.id);
+      updates.delete(item.id);
+      return update ?? item;
+    });
+    let finished = 0;
+    return [...[...updates.values()].reverse(), ...known].filter(
+      (item) => UNFINISHED.includes(item.status) || ++finished <= 500
+    );
+  });
+}
+
 export function connectEvents(): () => void {
   const stops: (() => void)[] = [];
 
@@ -198,10 +237,11 @@ export function connectEvents(): () => void {
       if (!Array.isArray(entries)) return;
       transfers.update((current) => {
         const ids = new Set(current.map((entry) => entry.id));
+        // They come in the order of the queue, the list is newest first.
         return [
-          ...entries.filter(
-            (entry) => !entry.deploymentId && !ids.has(entry.id)
-          ),
+          ...entries
+            .filter((entry) => !entry.deploymentId && !ids.has(entry.id))
+            .reverse(),
           ...current,
         ];
       });
@@ -215,24 +255,8 @@ export function connectEvents(): () => void {
         data.direction === 'Deployment upload'
       )
         return;
-      transfers.update((xs) => {
-        const current = Array.isArray(xs) ? xs : [];
-        const i = current.findIndex((x) => x.id === data.id);
-        const next = i < 0 ? [data, ...current] : [...current];
-        if (i >= 0) next[i] = data;
-        let finished = 0;
-        return next.filter(
-          (x) =>
-            [
-              'Queued',
-              'Running',
-              'Waiting',
-              'Interrupted',
-              'Failed',
-              'Cancelled',
-            ].includes(x.status) || ++finished <= 500
-        );
-      });
+      changed.set(data.id, data);
+      later();
     })
   );
   stops.push(
@@ -287,14 +311,12 @@ export function connectEvents(): () => void {
             : upper.startsWith('DEPLOYMENT ')
               ? 'Deployment'
               : 'Transfer';
-        activityLogs.update((xs) => [
-          ...xs.slice(-999),
-          {
-            ...data,
-            category,
-            message: line.replace(/^(BUILD|DEPLOYMENT) /, ''),
-          },
-        ]);
+        logged.push({
+          ...data,
+          category,
+          message: line.replace(/^(BUILD|DEPLOYMENT) /, ''),
+        });
+        later();
       }
     })
   );

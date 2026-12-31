@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"quickftp/internal/storage"
@@ -40,6 +41,21 @@ type FTPClient struct {
 	idleGeneration uint64
 	session        *ftpSession
 	knownDirs      map[string]struct{}
+	lastUsed       time.Time
+	live           atomic.Bool // conn is open, readable without mu
+	lanes          lanes
+	main           *FTPClient // set in a lane
+	// OnNotice reports what the user may want to know about connections.
+	OnNotice func(string)
+}
+
+// connectionTrusted is the time after an answer in which the connection is not
+// checked again. A check costs a whole round trip for every operation.
+const connectionTrusted = 2 * time.Second
+
+func (c *FTPClient) setConn(conn *ftp.ServerConn) {
+	c.conn = conn
+	c.live.Store(conn != nil)
 }
 
 func (c *FTPClient) dial(ctx context.Context) (*ftp.ServerConn, error) {
@@ -154,10 +170,10 @@ func (c *FTPClient) with(ctx context.Context, fn func(*ftp.ServerConn) error) er
 	defer stop()
 
 	conn := c.conn
-	if conn != nil {
+	if conn != nil && time.Since(c.lastUsed) > connectionTrusted {
 		if err := conn.NoOp(); err != nil {
 			_ = conn.Quit()
-			c.conn = nil
+			c.setConn(nil)
 			conn = nil
 		}
 	}
@@ -169,7 +185,7 @@ func (c *FTPClient) with(ctx context.Context, fn func(*ftp.ServerConn) error) er
 			return err
 		}
 		if c.Config.ReuseConnection {
-			c.conn = conn
+			c.setConn(conn)
 		}
 	}
 	opErr := fn(conn)
@@ -177,13 +193,14 @@ func (c *FTPClient) with(ctx context.Context, fn func(*ftp.ServerConn) error) er
 		opErr = ctx.Err()
 	}
 	if c.Config.ReuseConnection && opErr == nil {
+		c.lastUsed = time.Now()
 		c.closeWhenIdleLocked(30 * time.Second)
 		return nil
 	}
 	if c.Config.ReuseConnection {
 		// An operation error can mean the server completed a write but its
 		// response was lost. Drop the connection, but never replay the operation.
-		c.conn = nil
+		c.setConn(nil)
 	}
 	if conn == nil {
 		return opErr
@@ -203,6 +220,7 @@ func (c *FTPClient) Test(ctx context.Context) error {
 
 // Close releases a connection retained when ReuseConnection is enabled.
 func (c *FTPClient) Close() error {
+	c.closeLanes()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.idleGeneration++
@@ -214,7 +232,7 @@ func (c *FTPClient) Close() error {
 		return nil
 	}
 	conn := c.conn
-	c.conn = nil
+	c.setConn(nil)
 	err := conn.Quit()
 	c.knownDirs = nil
 	return err
@@ -244,7 +262,7 @@ func (c *FTPClient) closeWhenIdleLocked(delay time.Duration) {
 		c.idleTimer = nil
 		if c.conn != nil {
 			_ = c.conn.Quit()
-			c.conn = nil
+			c.setConn(nil)
 		}
 		c.knownDirs = nil
 	})
@@ -360,7 +378,21 @@ func (c *FTPClient) Download(ctx context.Context, name string, w io.Writer) erro
 // FileSize verifies a manual upload without retrieving a complete directory listing.
 func (c *FTPClient) FileSize(ctx context.Context, name string) (int64, error) {
 	var size int64
-	err := c.withRead(ctx, func(conn *ftp.ServerConn) error { var err error; size, err = conn.FileSize(name); return err })
+	var refused error
+	err := c.withRead(ctx, func(conn *ftp.ServerConn) error {
+		var err error
+		size, err = conn.FileSize(name)
+		// A complete answer such as "no such file" leaves the connection usable.
+		var reply *textproto.Error
+		if refused = nil; errors.As(err, &reply) && reply.Code != ftp.StatusNotAvailable {
+			refused = err
+			return nil
+		}
+		return err
+	})
+	if err == nil {
+		err = refused
+	}
 	return size, mapMissing(err)
 }
 

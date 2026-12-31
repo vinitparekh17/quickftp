@@ -260,7 +260,7 @@ func TestActivityCloseCancelsWorkersAndRejectsNewWork(t *testing.T) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.clients)+len(m.cancels)+len(m.conflicts) != 0 {
+	if len(m.clients)+len(m.cancels)+len(m.jobs) != 0 {
 		t.Fatal("worker resources retained after close")
 	}
 }
@@ -469,7 +469,7 @@ func TestDownloadWorkersLeaveRoomForWorkBehindConflicts(t *testing.T) {
 	defer m.Close()
 	client := &activityMock{files: map[string][]byte{"/file.txt": []byte("new")}}
 	var requests []DownloadRequest
-	for i := range maxDownloadWorkers * 2 {
+	for i := range maxTransferWorkers * 2 {
 		local := filepath.Join(dir, fmt.Sprintf("existing-%d.txt", i))
 		if err := os.WriteFile(local, []byte("original"), 0600); err != nil {
 			t.Fatal(err)
@@ -507,7 +507,7 @@ func TestDownloadWorkerLimitAndQueuedCancellation(t *testing.T) {
 	defer m.Close()
 	client := &activityMock{files: map[string][]byte{"/file.txt": []byte("new")}}
 	var requests []DownloadRequest
-	for i := range maxDownloadWorkers * 3 {
+	for i := range maxTransferWorkers * 3 {
 		requests = append(requests, DownloadRequest{RemotePath: "/file.txt", LocalPath: filepath.Join(dir, fmt.Sprintf("%d.txt", i)), Size: 3})
 	}
 	jobs, err := m.AddDownloadsWithin(1, "test", dir, requests, "Skip", client)
@@ -515,9 +515,9 @@ func TestDownloadWorkerLimitAndQueuedCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.mu.Lock()
-	workers, pending := m.downloadWorkers, m.downloadQueue.Len()
+	workers, pending := m.queueWorkers, m.queue.Len()
 	m.mu.Unlock()
-	if workers != maxDownloadWorkers || pending < len(jobs)-workers {
+	if workers != maxTransferWorkers || pending < len(jobs)-workers {
 		t.Fatalf("expected bounded queue, got %d workers and %d pending", workers, pending)
 	}
 	last := jobs[len(jobs)-1]

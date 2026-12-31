@@ -7,10 +7,10 @@
     readRules,
     RUNTIMES,
   } from '../projectRules';
-  import { environmentShort } from '../selectionScope';
   import { addToast, connections } from '../stores';
   import type { ProjectDTO } from '../types';
   import { saveProject, selectDirectory } from '../wailsjs';
+  import ConnectionSelect from './ConnectionSelect.svelte';
   import Dialog from './Dialog.svelte';
 
   let {
@@ -192,24 +192,7 @@
       {/if}
     </p>
     {#if $connections.length}
-      <fieldset class="field">
-        <legend>Published to</legend>
-        <div class="choices">
-          {#each $connections as connection (connection.id)}
-            <label class="check"
-              ><input
-                type="checkbox"
-                value={connection.id}
-                bind:group={publishesTo}
-              /><span class="ellipsis"
-                >{connection.name}{environmentShort(connection.environment)
-                  ? `, ${environmentShort(connection.environment)}`
-                  : ''}<span class="hint">, {connection.host}</span></span
-              ></label
-            >
-          {/each}
-        </div>
-      </fieldset>
+      <ConnectionSelect bind:value={publishesTo} />
     {/if}
     <div class="fields halves">
       <label class="field"
@@ -231,7 +214,7 @@
     </div>
     <p class="hint">
       One path or pattern per line. Files you never publish also stay as they
-      are on the server.
+      are on the server, and only a full deployment backs them up.
     </p>
     <label class="field"
       ><span>Never delete these files on the server</span><textarea

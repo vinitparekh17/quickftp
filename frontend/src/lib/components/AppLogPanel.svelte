@@ -75,9 +75,7 @@
     {#each pageItems(visible, page) as item}<div
         class={['log-line', { 'is-stderr': item.level === 'ERROR' }]}
       >
-        {new Date(item.timestamp).toLocaleTimeString()}
-        {item.category}
-        {item.message}
+        {`${new Date(item.timestamp).toLocaleTimeString()}  ${item.category}  ${item.message}`}
       </div>{/each}
   </div>
   <Pager bind:page total={visible.length} />
