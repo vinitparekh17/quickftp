@@ -695,13 +695,15 @@ async function mockDeploy(approval: ApprovalDTO) {
     ['planning', 'Checking the build again'],
     ['discover', 'Reading the server again'],
     ['backup', 'Backup verified index.html (1/2, 4590 bytes)'],
-    ['upload', 'Uploading index.html (1/2, 4608 bytes)'],
-    ['verify_upload', 'Upload verified index.html (1/2, 4608/256317 bytes)'],
-    ['upload', 'Uploading main-7KQ2XW.js (2/2, 251709 bytes)'],
+    ['upload', 'Uploading 2 file(s) under temporary names'],
+    ['upload', 'Upload checked main-7KQ2XW.js (1/2, 251709/256317 bytes)'],
+    ['upload', 'Upload checked index.html (2/2, 256317/256317 bytes)'],
+    ['verify_upload', 'Replacing 2 file(s)'],
     [
       'verify_upload',
-      'Upload verified main-7KQ2XW.js (2/2, 256317/256317 bytes)',
+      'Upload verified main-7KQ2XW.js (1/2, 251709/256317 bytes)',
     ],
+    ['verify_upload', 'Upload verified index.html (2/2, 256317/256317 bytes)'],
     ['complete', 'Done'],
   ]);
   if (!done) return;

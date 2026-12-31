@@ -280,12 +280,15 @@ func (s *Service) engine(project *storage.Project, connection *storage.Connectio
 	} else {
 		ftp := newClient(connection.Target(), password)
 		client, closeClient = ftp, func() { _ = ftp.Close() }
+		if s.TransferLog != nil {
+			ftp.OnNotice = func(line string) { s.TransferLog("stdout", line) }
+		}
 	}
 	return &transfer.Engine{DB: s.DB, Client: client, RemoteRoot: connection.RemoteRoot, BackupRoot: backupRoot, Excluded: excluded, Keep: keep, OnPhase: s.PhaseLog, OnLog: s.TransferLog, Gate: s.Gate, ConnectionID: connection.ID, ConnectionName: connection.Name, OnFileTransfer: s.TransferFile}, closeClient, nil
 }
 
 func newClient(t storage.RunTarget, password string) *transfer.FTPClient {
-	return &transfer.FTPClient{Config: transfer.FTPConfig{Host: t.Host, Port: t.Port, Protocol: t.Protocol, Username: t.Username, Password: password, TLSVerify: t.TLSVerify, ReuseConnection: true}}
+	return &transfer.FTPClient{Config: transfer.FTPConfig{Host: t.Host, Port: t.Port, Protocol: t.Protocol, Username: t.Username, Password: password, TLSVerify: t.TLSVerify, ReuseConnection: true, LendMain: true}}
 }
 
 // RollbackPlan says where a rollback would go. When Target was not recorded for

@@ -23,7 +23,7 @@ The module is `quickftp` and targets Go 1.26.5. SQLite uses the pure-Go `modernc
   - `workspace.ts` holds selection and layout, `actions.ts` what the user can do, `commands.ts` menu commands and keys, `events.ts` backend events, `projectLinks.ts` which connection a project opens with.
 - `cmd/ftp-spike`: opt-in live protocol probe for login, listing, upload, download, rename, and delete. It requires `QUICKFTP_FTP_HOST`, `QUICKFTP_FTP_USERNAME`, and `QUICKFTP_FTP_PASSWORD`; optional variables are `QUICKFTP_FTP_PORT`, `QUICKFTP_FTP_PROTOCOL` (`ftp` or `ftps_explicit`), `QUICKFTP_FTP_TLS_VERIFY`, and `QUICKFTP_FTP_REMOTE_ROOT`.
 
-Deployment order is deliberate: review and approve the list of files, compare build and server with it again, snapshot and verify the current remote files, upload to temporary names, verify their SHA-256, replace targets, then remove files that are not in the build only if `Options.DeleteExtra` is set. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
+Deployment order is deliberate: review and approve the list of files, compare build and server with it again, snapshot and verify the current remote files, upload all files that differ to temporary names, verify their SHA-256, only then replace targets with pages last, then remove files that are not in the build only if `Options.DeleteExtra` is set. Backups are written below the configured backup root in a `deployment-<id>` directory. IIS `app_offline.htm` handling is opt-in through `deploy.Options`; it applies to ASP.NET Core hosted on IIS.
 
 ## Roadmap & Execution Status
 
@@ -68,6 +68,9 @@ The application architecture spans four core milestones. The desktop shell and c
 - There is no way to deploy without a review, for any environment. `Engine.Deploy` only takes a `transfer.Review`, and `Service.Execute` compares the build and the server with it before a run is recorded. `changes` in `review.go` decides which differences count; the check after the backup only looks at files that will be replaced or deleted.
 - Manual transfers run strictly in the order they were added (`queue.go`): a worker takes a place in the `Gate` first and a job after that. The transfers list shows the same order.
 - Every manual transfer borrows its own connection (`FTPClient.Lane`), because one control connection moves one file at a time. A server that refuses another connection gets fewer. A refused login is remembered and not sent for every waiting file.
+- A deployment works on several files at once (`Engine.each`), each on its own lane. Whatever it does after the review goes through `each` or `once`, because its lanes may be all the connections that the server allows. The live site may only change after every file of the run is staged and verified.
+- A build file is only left out as "already the same" if this run's backup has the same SHA-256. Never decide that by size or time.
+- `dropStaged` removes temporary files of a stopped run, but never one whose replacement has started: it can be the only new copy.
 - `Occupied` decides whether an upload would replace a file. A file only counts as missing if SIZE and a recent listing agree; never drop one of the two.
 - The review starts with the backup mode `without_excluded` (Subsequent). It must stay possible to roll back such a run, so nothing may ever write to or delete an excluded path.
 - A preparation is not a run: it is only recorded if it fails. Cancelling it leaves nothing behind.

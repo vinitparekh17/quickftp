@@ -6,6 +6,7 @@ import {
   rollbackQuestion,
   skippedStages,
   latestStates,
+  deploymentProgress,
   formatDuration,
   formatBytes,
   formatChecksum,
@@ -278,6 +279,46 @@ import {
     entry(4, 'b.js', 'upload', 'pending'),
   ]);
   assert.deepEqual(shown.map((e) => e.id).sort(), [1, 3, 4]);
+}
+
+// Progress names a file that is still on its way, and counts what is done.
+{
+  const at = (...lines) =>
+    deploymentProgress(lines.map((line) => ({ line: `10:00:00 AM  ${line}` })));
+  const started = [
+    'Backup verified a.js (2/2, 5 bytes)',
+    'Uploading 3 file(s) under temporary names',
+    'Uploading a.js (5 bytes)',
+    'Uploading b.js (2048 bytes)',
+  ];
+  assert.equal(at('Building', 'main.js | 12 kB'), null);
+  assert.deepEqual(at(started[0]), {
+    text: 'Copied a.js',
+    done: 2,
+    total: 2,
+    bytes: '',
+  });
+  assert.deepEqual(at(...started), {
+    text: 'Uploading b.js',
+    done: 0,
+    total: 3,
+    bytes: '',
+  });
+  const one = [...started, 'Upload checked b.js (1/3, 2048/3072 bytes)'];
+  assert.deepEqual(at(...one), {
+    text: 'Uploading a.js',
+    done: 1,
+    total: 3,
+    bytes: ', 2.0 KB of 3.0 KB',
+  });
+  const two = at(...one, 'Upload checked a.js (2/3, 2053/3072 bytes)');
+  assert.deepEqual([two.text, two.done], ['Uploaded a.js', 2]);
+  assert.deepEqual(at(...one, 'Replacing 3 file(s)'), {
+    text: '',
+    done: 0,
+    total: 3,
+    bytes: '',
+  });
 }
 
 console.log('All deployment utility tests passed successfully.');

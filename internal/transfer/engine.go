@@ -2,7 +2,6 @@
 package transfer
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -133,7 +132,7 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, revi
 		if markerArmed {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			cleanupErr := e.Client.Delete(cleanupCtx, markerPath)
+			cleanupErr := e.once(cleanupCtx, func(ctx context.Context, e *Engine) error { return e.Client.Delete(ctx, markerPath) })
 			if cleanupErr != nil && !errors.Is(cleanupErr, ErrNotFound) {
 				if retErr == nil {
 					retErr = fmt.Errorf("remove IIS offline marker: %w", cleanupErr)
@@ -151,10 +150,8 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, revi
 
 	files := review.files
 	seen := make(map[string]bool, len(files))
-	var totalBytes int64
 	for _, f := range files {
 		seen[f.relative] = true
-		totalBytes += f.size
 	}
 	planned := make(map[string]PlannedFile, len(review.Files))
 	for _, f := range review.Files {
@@ -167,7 +164,7 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, revi
 	}
 	remoteFiles := make([]remoteEntry, 0, len(review.remote))
 	existing := make(map[string]bool, len(review.remote))
-	backupTotal := 0
+	var copies []remoteEntry
 	for _, rf := range review.remote {
 		rel, err := remoteRelative(e.RemoteRoot, rf.Path)
 		if err != nil {
@@ -177,198 +174,171 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, revi
 		if err != nil {
 			return fail("discover", err)
 		}
-		remoteFiles = append(remoteFiles, remoteEntry{rf, rel, excluded})
+		entry := remoteEntry{rf, rel, excluded}
+		remoteFiles = append(remoteFiles, entry)
 		existing[rel] = true
 		if !skipBackup && !(excluded && e.BackupMode == BackupWithoutExcluded) {
-			backupTotal++
+			copies = append(copies, entry)
 		}
 	}
-	backed := make(map[string]bool, backupTotal)
+	backed := make(map[string]string, len(copies)) // SHA-256 of what the server had
 	if skipBackup {
 		e.log("stdout", "Backup skipped by request. Rollback will not be available.")
 	} else {
 		e.setPhase(id, "backup")
-	}
-	backupDone := 0
-	for _, rf := range remoteFiles {
-		if err := ctx.Err(); err != nil {
-			return fail("backup", err)
-		}
-		if skipBackup || (rf.excluded && e.BackupMode == BackupWithoutExcluded) {
-			continue
-		}
-		backupDone++
-		rel := rf.relative
-		dst, err := localJoin(backupDir, rel)
-		if err != nil {
-			return fail("backup", err)
-		}
-		if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
-			return fail("backup", err)
-		}
-		if info, lstatErr := os.Lstat(dst); lstatErr == nil && !info.Mode().IsRegular() {
-			return fail("backup", fmt.Errorf("refusing to overwrite non-regular backup path %s", rel))
-		}
-		f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-		if err != nil {
-			return fail("backup", err)
-		}
-		err = e.withGate(ctx, func() error {
-			return e.Client.Download(ctx, rf.Path, f)
-		})
-		closeErr := f.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			_ = e.DB.JournalFile(id, rel, "backup", "failed", rf.Size, "", err.Error())
-			return fail("backup", fmt.Errorf("backup %s: %w", rel, err))
-		}
-		e.setPhase(id, "verify_backup")
-		backupHash, backupSize, hashErr := hashFile(dst)
-		if hashErr != nil || (rf.SizeKnown && backupSize != rf.Size) {
-			if hashErr == nil {
-				hashErr = fmt.Errorf("backup size mismatch: expected %d bytes, got %d", rf.Size, backupSize)
+		digests := make([]string, len(copies))
+		var done tally
+		err := e.each(ctx, len(copies), func(ctx context.Context, e *Engine, i int) error {
+			rf := copies[i]
+			digest, size, err := e.backUp(ctx, id, backupDir, rf.relative, rf.RemoteFile)
+			if err != nil {
+				return err
 			}
-			return fail("backup", fmt.Errorf("verify backup %s: %w", rel, hashErr))
-		}
-		if err = e.DB.JournalFile(id, rel, "backup", "verified", backupSize, backupHash, ""); err != nil {
+			digests[i] = digest
+			done.add(size, func(files int, _ int64) {
+				e.log("stdout", fmt.Sprintf("Backup verified %s (%d/%d, %d bytes)", rf.relative, files, len(copies), size))
+			})
+			return nil
+		})
+		if err != nil {
 			return fail("backup", err)
 		}
-		e.log("stdout", fmt.Sprintf("Backup verified %s (%d/%d, %d bytes)", rel, backupDone, backupTotal, backupSize))
-		backed[rel] = true
+		for i, rf := range copies {
+			backed[rf.relative] = digests[i]
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return fail("backup", err)
 	}
 	// A backup can take minutes. Without one, the listing is only seconds old.
+	checking := "discover"
 	if !skipBackup {
-		if err := e.checkAfterBackup(ctx, review, deleteExtra); err != nil {
-			return fail("backup", err)
+		checking = "verify_backup"
+		e.setPhase(id, "verify_backup")
+		if err := e.once(ctx, func(ctx context.Context, e *Engine) error { return e.checkAfterBackup(ctx, review, deleteExtra) }); err != nil {
+			return fail(checking, err)
 		}
 	}
-
-	if e.IISOfflinePage != "" {
-		if existing["app_offline.htm"] {
-			return fail("backup", errors.New("remote app_offline.htm already exists; refusing to replace an existing offline marker"))
-		}
-		if err := e.DB.MarkRemoteWrite(id); err != nil {
-			return fail("iis_offline", err)
-		}
-		markerArmed = true // Also clean up when STOR succeeds but its final reply is lost.
-		markerHash := sha256.Sum256([]byte(e.IISOfflinePage))
-		markerDigest := hex.EncodeToString(markerHash[:])
-		markerLen := int64(len(e.IISOfflinePage))
-		if err := e.DB.JournalFile(id, "app_offline.htm", "upload", "pending", markerLen, markerDigest, ""); err != nil {
-			return fail("iis_offline", err)
-		}
-		uploadErr := e.withGate(ctx, func() error {
-			return e.Client.Upload(ctx, markerPath, bytes.NewBufferString(e.IISOfflinePage))
-		})
-		if uploadErr != nil {
-			_ = e.DB.JournalFile(id, "app_offline.htm", "upload", "failed", markerLen, markerDigest, uploadErr.Error())
-			return fail("iis_offline", fmt.Errorf("activate IIS offline marker: %w", uploadErr))
-		}
-		if err := e.DB.JournalFile(id, "app_offline.htm", "upload", "completed", markerLen, markerDigest, ""); err != nil {
-			return fail("iis_offline", err)
-		}
-		_ = e.DB.SetDeploymentPhase(id, "iis_offline")
-		delay := e.IISShutdownDelay
-		if delay <= 0 {
-			delay = 1500 * time.Millisecond
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fail("iis_offline", ctx.Err())
-		case <-timer.C:
-		}
-	}
-
-	// Upload each artifact to a unique staging name, verify it, then put it in place.
-	e.setPhase(id, "upload")
-	if err := e.DB.MarkRemoteWrite(id); err != nil {
-		return fail("upload", err)
-	}
-	uploadBytes := int64(0)
-	for i, f := range files {
-		if err := ctx.Err(); err != nil {
-			return fail("upload", err)
-		}
-		target := remoteJoin(e.RemoteRoot, f.relative)
-		tmp := target + fmt.Sprintf(".quickftp-%d.tmp", id)
-		if err := e.DB.JournalFile(id, f.relative, "upload", "pending", f.size, f.digest, ""); err != nil {
-			return fail("upload", err)
-		}
-		e.log("stdout", fmt.Sprintf("Uploading %s (%d/%d, %d bytes)", f.relative, i+1, len(files), f.size))
-		e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Queued", "")
-
-		if err := e.uploadStaged(ctx, id, f, target, tmp); err != nil {
-			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-			_ = e.DB.JournalFile(id, f.relative, "upload", "failed", f.size, f.digest, err.Error())
-			return fail("upload", err)
-		}
-
-		// The previous version is backed up and the staged version verified. Remove
-		// the old target first where there is a backup, because FTP servers do not
-		// consistently support renaming over an existing file.
-		if err := e.putInPlace(ctx, tmp, target, f.digest, backed[f.relative]); err != nil {
-			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-			if skipBackup && existing[f.relative] && ctx.Err() == nil {
-				err = fmt.Errorf("could not replace %s without a backup: %w; the server must allow rename over an existing file. Retry with a backup enabled", f.relative, err)
-			}
-			return fail("upload", err)
-		}
-		e.setPhase(id, "verify_upload")
-		ok, verifyErr := e.remoteMatches(ctx, target, f.digest)
-		if verifyErr != nil || !ok {
-			if verifyErr == nil {
-				verifyErr = errors.New("remote checksum mismatch")
-			}
-			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", verifyErr.Error())
-			return fail("verify_upload", fmt.Errorf("verify %s: %w", f.relative, verifyErr))
-		}
-
-		if err = e.DB.JournalFile(id, f.relative, "upload", "verified", f.size, f.digest, ""); err != nil {
-			e.fileTransfer(id, target, f.LocalPath, f.size, 0, "Failed", err.Error())
-			return fail("upload", err)
-		}
-		uploadBytes += f.size
-		e.log("success", fmt.Sprintf("Upload verified %s (%d/%d, %d/%d bytes)", f.relative, i+1, len(files), uploadBytes, totalBytes))
-		e.fileTransfer(id, target, f.LocalPath, f.size, f.size, "Completed", "")
+	if e.IISOfflinePage != "" && existing["app_offline.htm"] {
+		return fail(checking, errors.New("remote app_offline.htm already exists; refusing to replace an existing offline marker"))
 	}
 
 	// Only delete files the user agreed to, that are in scope and have a verified backup.
-	if deleteExtra {
-		e.setPhase(id, "delete")
-	}
+	var extra []remoteEntry
 	kept := 0
 	for _, rf := range remoteFiles {
-		if err := ctx.Err(); err != nil {
-			return fail("delete", err)
-		}
-		rel := rf.relative
-		if rf.excluded || seen[rel] {
-			continue
-		}
-		if !deleteExtra {
+		switch {
+		case rf.excluded || seen[rf.relative]:
+		case !deleteExtra:
 			kept++
+		case !planned[rf.relative].Deletable():
+			e.log("stdout", "Kept protected server file "+rf.relative)
+		case backed[rf.relative] == "":
+			return fail(checking, fmt.Errorf("refusing to delete %s without a verified backup", rf.relative))
+		default:
+			extra = append(extra, rf)
+		}
+	}
+
+	// The backup has just read every file that would be replaced. What is already
+	// the same is not sent again.
+	var pages, todo []*stagedFile
+	var todoBytes int64
+	for _, f := range files {
+		if backed[f.relative] == f.digest {
+			if err := e.DB.JournalFile(id, f.relative, "upload", "verified", f.size, f.digest, ""); err != nil {
+				return fail(checking, err)
+			}
 			continue
 		}
-		if !planned[rel].Deletable() {
-			e.log("stdout", "Kept protected server file "+rel)
-			continue
+		target := remoteJoin(e.RemoteRoot, f.relative)
+		staged := &stagedFile{prepared: f, target: target, name: target + fmt.Sprintf(".quickftp-%d.tmp", id)}
+		todoBytes += f.size
+		if ext := strings.ToLower(path.Ext(f.relative)); ext == ".html" || ext == ".htm" {
+			pages = append(pages, staged)
+		} else {
+			todo = append(todo, staged)
 		}
-		if !backed[rel] {
-			return fail("delete", fmt.Errorf("refusing to delete %s without a verified backup", rel))
+	}
+	// Pages come last, so that they never ask for scripts that are not there yet.
+	scripts := len(todo)
+	todo = append(todo, pages...)
+	if same := len(files) - len(todo); same > 0 {
+		e.log("stdout", fmt.Sprintf("%d file(s) are already the same on the server and are not sent", same))
+	}
+
+	if len(todo)+len(extra) > 0 {
+		if err := e.DB.MarkRemoteWrite(id); err != nil {
+			return fail("upload", err)
 		}
-		e.log("stdout", "Removing stale remote file "+rel)
-		if err = e.deleteAndConfirmGone(ctx, rf.Path); err != nil {
-			_ = e.DB.JournalFile(id, rel, "delete", "failed", rf.Size, "", err.Error())
-			return fail("delete", fmt.Errorf("delete %s outcome unresolved: %w", rel, err))
+	}
+	defer func() {
+		if retErr != nil {
+			e.dropStaged(id, todo)
 		}
-		if err = e.DB.JournalFile(id, rel, "delete", "completed", rf.Size, "", ""); err != nil {
+	}()
+	// First everything is uploaded under other names and read back. The site does
+	// not change in this long step, whatever happens.
+	if len(todo) > 0 {
+		e.setPhase(id, "upload")
+		e.log("stdout", fmt.Sprintf("Uploading %d file(s) under temporary names", len(todo)))
+		var done tally
+		err := e.each(ctx, len(todo), func(ctx context.Context, e *Engine, i int) error {
+			f := todo[i]
+			if err := e.stage(ctx, id, f); err != nil {
+				return err
+			}
+			done.add(f.size, func(files int, bytes int64) {
+				e.log("stdout", fmt.Sprintf("Upload checked %s (%d/%d, %d/%d bytes)", f.relative, files, len(todo), bytes, todoBytes))
+			})
+			return nil
+		})
+		if err != nil {
+			return fail("upload", err)
+		}
+	}
+
+	if e.IISOfflinePage != "" && len(todo)+len(extra) > 0 {
+		markerArmed = true // Also clean up when STOR succeeds but its final reply is lost.
+		if err := e.once(ctx, func(ctx context.Context, e *Engine) error { return e.takeOffline(ctx, id, markerPath) }); err != nil {
+			return fail("iis_offline", err)
+		}
+	}
+
+	// Then the new files take the place of the old ones, as quickly as possible.
+	if len(todo) > 0 {
+		e.setPhase(id, "verify_upload")
+		e.log("stdout", fmt.Sprintf("Replacing %d file(s)", len(todo)))
+		var done tally
+		for _, part := range [][]*stagedFile{todo[:scripts], todo[scripts:]} {
+			err := e.each(ctx, len(part), func(ctx context.Context, e *Engine, i int) error {
+				f := part[i]
+				if err := e.promote(ctx, id, f, backed[f.relative] != "", skipBackup && existing[f.relative]); err != nil {
+					return err
+				}
+				done.add(f.size, func(files int, bytes int64) {
+					e.log("success", fmt.Sprintf("Upload verified %s (%d/%d, %d/%d bytes)", f.relative, files, len(todo), bytes, todoBytes))
+				})
+				return nil
+			})
+			if err != nil {
+				return fail("verify_upload", err)
+			}
+		}
+	}
+
+	if len(extra) > 0 {
+		e.setPhase(id, "delete")
+		err := e.each(ctx, len(extra), func(ctx context.Context, e *Engine, i int) error {
+			rf := extra[i]
+			e.log("stdout", "Removing stale remote file "+rf.relative)
+			if err := e.deleteAndConfirmGone(ctx, rf.Path); err != nil {
+				_ = e.DB.JournalFile(id, rf.relative, "delete", "failed", rf.Size, "", err.Error())
+				return fmt.Errorf("delete %s outcome unresolved: %w", rf.relative, err)
+			}
+			return e.DB.JournalFile(id, rf.relative, "delete", "completed", rf.Size, "", "")
+		})
+		if err != nil {
 			return fail("delete", err)
 		}
 	}
@@ -380,6 +350,166 @@ func (e *Engine) Deploy(ctx context.Context, projectID, connectionID int64, revi
 		return id, err
 	}
 	return id, nil
+}
+
+// backUp copies one server file to the backup folder and returns its checksum.
+func (e *Engine) backUp(ctx context.Context, id int64, dir, rel string, rf RemoteFile) (string, int64, error) {
+	dst, err := localJoin(dir, rel)
+	if err != nil {
+		return "", 0, err
+	}
+	if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+		return "", 0, err
+	}
+	if info, lstatErr := os.Lstat(dst); lstatErr == nil && !info.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("refusing to overwrite non-regular backup path %s", rel)
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", 0, err
+	}
+	err = e.download(ctx, rf.Path, func() (io.Writer, error) {
+		if err := f.Truncate(0); err != nil {
+			return nil, err
+		}
+		_, err := f.Seek(0, io.SeekStart)
+		return f, err
+	})
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = e.DB.JournalFile(id, rel, "backup", "failed", rf.Size, "", err.Error())
+		return "", 0, fmt.Errorf("backup %s: %w", rel, err)
+	}
+	digest, size, err := hashFile(dst)
+	if err == nil && rf.SizeKnown && size != rf.Size {
+		err = fmt.Errorf("backup size mismatch: expected %d bytes, got %d", rf.Size, size)
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("verify backup %s: %w", rel, err)
+	}
+	return digest, size, e.DB.JournalFile(id, rel, "backup", "verified", size, digest, "")
+}
+
+// stagedFile is a build file on its way to the server. Only one goroutine works
+// on it at a time.
+type stagedFile struct {
+	prepared
+	target, name string // the live name and the temporary one
+	state        stageState
+}
+
+type stageState int
+
+const (
+	stageNone    stageState = iota
+	stageWaiting            // the temporary file may exist and the live one is untouched
+	stageFailed             // like stageWaiting, and the failure is recorded
+	stageSettled            // replacing the live file has started
+)
+
+const stoppedWithRun = "The run stopped before this file was put in place"
+
+func (e *Engine) failFile(id int64, f *stagedFile, cause error) {
+	detail := cause.Error()
+	if errors.Is(cause, context.Canceled) {
+		detail = stoppedWithRun
+	}
+	e.fileTransfer(id, f.target, f.LocalPath, f.size, 0, "Failed", detail)
+	_ = e.DB.JournalFile(id, f.relative, "upload", "failed", f.size, f.digest, detail)
+}
+
+// stage uploads a file under its temporary name and compares what arrived.
+func (e *Engine) stage(ctx context.Context, id int64, f *stagedFile) error {
+	if err := e.DB.JournalFile(id, f.relative, "upload", "pending", f.size, f.digest, ""); err != nil {
+		return err
+	}
+	f.state = stageWaiting
+	e.log("stdout", fmt.Sprintf("Uploading %s (%d bytes)", f.relative, f.size))
+	e.fileTransfer(id, f.target, f.LocalPath, f.size, 0, "Queued", "")
+	if err := e.uploadStaged(ctx, id, f.prepared, f.target, f.name); err != nil {
+		f.state = stageFailed
+		e.failFile(id, f, err)
+		return err
+	}
+	e.fileTransfer(id, f.target, f.LocalPath, f.size, f.size, "Running", "")
+	return nil
+}
+
+// promote puts a staged file in place and reads the live file. With removeOld the
+// old file is deleted first, because FTP servers do not consistently support
+// renaming over an existing file. That needs its backup.
+func (e *Engine) promote(ctx context.Context, id int64, f *stagedFile, removeOld, unprotected bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.state = stageSettled
+	err := e.putInPlace(ctx, f.name, f.target, f.digest, removeOld)
+	if err != nil && unprotected && ctx.Err() == nil {
+		err = fmt.Errorf("could not replace %s without a backup: %w; the server must allow rename over an existing file. Retry with a backup enabled", f.relative, err)
+	}
+	if err == nil {
+		var ok bool
+		if ok, err = e.remoteMatches(ctx, f.target, f.digest); err == nil && !ok {
+			err = errors.New("remote checksum mismatch")
+		}
+		if err != nil {
+			err = fmt.Errorf("verify %s: %w", f.relative, err)
+		}
+	}
+	if err == nil {
+		err = e.DB.JournalFile(id, f.relative, "upload", "verified", f.size, f.digest, "")
+	}
+	if err != nil {
+		e.fileTransfer(id, f.target, f.LocalPath, f.size, 0, "Failed", err.Error())
+		_ = e.DB.JournalFile(id, f.relative, "upload", "failed", f.size, f.digest, err.Error())
+		return err
+	}
+	e.fileTransfer(id, f.target, f.LocalPath, f.size, f.size, "Completed", "")
+	return nil
+}
+
+// dropStaged removes the temporary files of a run that stopped, as far as the
+// server still answers. A file whose replacement has started is left alone: its
+// temporary file can be the only new copy. A rollback removes the rest.
+func (e *Engine) dropStaged(id int64, files []*stagedFile) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var left []*stagedFile
+	for _, f := range files {
+		if f.state == stageWaiting {
+			e.failFile(id, f, context.Canceled)
+		}
+		if f.state == stageWaiting || f.state == stageFailed {
+			left = append(left, f)
+		}
+	}
+	_ = e.each(ctx, len(left), func(ctx context.Context, e *Engine, i int) error {
+		_ = e.Client.Delete(ctx, left[i].name)
+		return ctx.Err()
+	})
+}
+
+func (e *Engine) takeOffline(ctx context.Context, id int64, marker string) error {
+	e.setPhase(id, "iis_offline")
+	sum := sha256.Sum256([]byte(e.IISOfflinePage))
+	digest, size := hex.EncodeToString(sum[:]), int64(len(e.IISOfflinePage))
+	if err := e.DB.JournalFile(id, "app_offline.htm", "upload", "pending", size, digest, ""); err != nil {
+		return err
+	}
+	if err := e.Client.Upload(ctx, marker, strings.NewReader(e.IISOfflinePage)); err != nil {
+		_ = e.DB.JournalFile(id, "app_offline.htm", "upload", "failed", size, digest, err.Error())
+		return fmt.Errorf("activate IIS offline marker: %w", err)
+	}
+	if err := e.DB.JournalFile(id, "app_offline.htm", "upload", "completed", size, digest, ""); err != nil {
+		return err
+	}
+	delay := e.IISShutdownDelay
+	if delay <= 0 {
+		delay = 1500 * time.Millisecond
+	}
+	return sleepWithContext(ctx, delay)
 }
 
 func (e *Engine) withGate(ctx context.Context, fn func() error) error {
@@ -551,12 +681,11 @@ func (e *Engine) restore(ctx context.Context, d *storage.Deployment) error {
 	backed := make(map[string]bool, len(backups))
 	for _, f := range backups {
 		backed[f.relative] = true
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := e.restoreFile(ctx, d.ID, f); err != nil {
-			return err
-		}
+	}
+	if err := e.each(ctx, len(backups), func(ctx context.Context, e *Engine, i int) error {
+		return e.restoreFile(ctx, d.ID, backups[i])
+	}); err != nil {
+		return err
 	}
 
 	// Remove artifacts introduced by this run, plus known staging files left by a crash.
@@ -565,28 +694,28 @@ func (e *Engine) restore(ctx context.Context, d *storage.Deployment) error {
 		return err
 	}
 	seen := make(map[string]bool, len(uploads))
+	var sent []string
 	for _, f := range uploads {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		rel, err := safeRelative(f.RelativePath)
 		if err != nil {
 			return err
 		}
-		if seen[rel] {
-			continue
+		if !seen[rel] {
+			seen[rel] = true
+			sent = append(sent, rel)
 		}
-		seen[rel] = true
-		target := remoteJoin(e.RemoteRoot, rel)
-		if !backed[rel] {
+	}
+	return e.each(ctx, len(sent), func(ctx context.Context, e *Engine, i int) error {
+		target := remoteJoin(e.RemoteRoot, sent[i])
+		if !backed[sent[i]] {
 			if err := e.deleteAndConfirmGone(ctx, target); err != nil {
-				return fmt.Errorf("remove new artifact %s: %w", rel, err)
+				return fmt.Errorf("remove new artifact %s: %w", sent[i], err)
 			}
 		}
 		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-%d.tmp", d.ID))
 		_ = e.Client.Delete(ctx, target+fmt.Sprintf(".quickftp-rollback-%d.tmp", d.ID))
-	}
-	return nil
+		return ctx.Err()
+	})
 }
 
 func (e *Engine) verifyBackups(ctx context.Context, d *storage.Deployment) ([]verifiedBackup, error) {
@@ -634,6 +763,10 @@ func (e *Engine) verifyBackups(ctx context.Context, d *storage.Deployment) ([]ve
 
 func (e *Engine) restoreFile(ctx context.Context, deploymentID int64, f verifiedBackup) error {
 	target := remoteJoin(e.RemoteRoot, f.relative)
+	// Most files were not changed by the run. Reading one is quicker than sending it.
+	if same, err := e.remoteMatches(ctx, target, f.digest); same && err == nil {
+		return nil
+	}
 	tmp := target + fmt.Sprintf(".quickftp-rollback-%d.tmp", deploymentID)
 	src, err := os.Open(f.local)
 	if err != nil {
@@ -666,9 +799,7 @@ type prepared struct {
 
 func (e *Engine) remoteMatches(ctx context.Context, remote, want string) (bool, error) {
 	h := sha256.New()
-	err := e.withGate(ctx, func() error {
-		return e.Client.Download(ctx, remote, h)
-	})
+	err := e.download(ctx, remote, func() (io.Writer, error) { h.Reset(); return h, nil })
 	if err != nil {
 		return false, err
 	}

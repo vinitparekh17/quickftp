@@ -349,11 +349,15 @@
               : 'Server files are copied to the backup folder on this PC, except those this project never publishes.'}
         </li>
         <li>
-          New files are uploaded under temporary names, read back and compared.
+          Files that differ are uploaded under temporary names, read back and
+          compared. The site does not change until all of them are there.{backupMode ===
+          'none'
+            ? ' Without a backup, every file of the build is sent.'
+            : ''}
         </li>
         <li>
           Each old file is deleted and the new one renamed, so a file is missing
-          for a moment while it is replaced.
+          for a moment while it is replaced. Pages (.html) come last.
         </li>
       </ol>
     </details>

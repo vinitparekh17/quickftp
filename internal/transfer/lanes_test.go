@@ -77,6 +77,7 @@ func (f *fakeFTP) serve(conn net.Conn) {
 		say("226 done")
 	}
 	in := bufio.NewScanner(conn)
+	from := ""
 	for in.Scan() {
 		cmd, arg, _ := strings.Cut(in.Text(), " ")
 		f.mu.Lock()
@@ -142,6 +143,18 @@ func (f *fakeFTP) serve(conn net.Conn) {
 				f.moving--
 				f.mu.Unlock()
 			})
+		case "RNFR":
+			from = arg
+			say("350 to?")
+		case "DELE", "RNTO":
+			f.mu.Lock()
+			if cmd == "RNTO" {
+				f.files[arg] = f.files[from]
+				arg = from
+			}
+			delete(f.files, arg)
+			f.mu.Unlock()
+			say("250 done")
 		case "QUIT":
 			say("221 bye")
 			return

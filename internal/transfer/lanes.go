@@ -31,6 +31,7 @@ type lanes struct {
 	busy      int
 	limitedAt time.Time
 	useMain   bool
+	mainBusy  bool
 	refused   error
 	refusedAt time.Time
 	closed    bool
@@ -50,9 +51,10 @@ func (c *FTPClient) Lane(ctx context.Context) (*FTPClient, func(), error) {
 	l.mu.Lock()
 	if l.places == nil {
 		l.places = NewGate(maxTransferWorkers)
+		l.useMain = c.Config.LendMain
 	}
 	if !l.limitedAt.IsZero() && time.Since(l.limitedAt) > laneLimitExpires {
-		l.limitedAt, l.useMain = time.Time{}, false
+		l.limitedAt, l.useMain = time.Time{}, c.Config.LendMain
 		l.places.SetLimit(maxTransferWorkers)
 	}
 	l.mu.Unlock()
@@ -76,7 +78,8 @@ func (c *FTPClient) idleLane() *FTPClient {
 	l := &c.lanes
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.useMain && c.live.Load() {
+	if l.useMain && !l.mainBusy && c.live.Load() {
+		l.mainBusy = true
 		l.busy++
 		return c
 	}
@@ -155,6 +158,9 @@ func (c *FTPClient) returnLane(lane *FTPClient) {
 	l.mu.Lock()
 	l.busy--
 	closed := l.closed
+	if lane == c {
+		l.mainBusy = false
+	}
 	if lane != c && !closed {
 		l.idle = append(l.idle, lane)
 	}

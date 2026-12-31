@@ -12,9 +12,10 @@ QuickFTP is a desktop deployment application designed for safely publishing Angu
 - **Safe, Multi-Stage Deployments**:
   1. **Planning**: Discovers build outputs and precomputes local SHA-256 digests.
   2. **Backup**: Downloads and verifies an isolated remote backup snapshot before touching any live files.
-  3. **IIS Lock Handling (Opt-in)**: Activates `app_offline.htm` and waits for ASP.NET Core app pools to release DLL locks.
-  4. **Staged Upload & Promotion**: Uploads files to temporary names (`.quickftp-<id>.tmp`), checks remote checksums, then replaces each target. With a backup, the old file is deleted just before the new one is renamed, so it is missing for a moment; a running deployment also leaves a mix of old and new files until it finishes.
-  5. **Optional Cleanup**: Server files that are not in the build are kept. If you tick **Delete server files that are not in this build**, they are deleted after the new files are confirmed live and backups exist. Scripts, license and settings files are protected by a list you can change per project.
+  3. **Staged Upload**: Uploads the files that differ under temporary names (`.quickftp-<id>.tmp`) and checks their SHA-256 on the server. The live files stay as they are until all of them have arrived; if this step fails, the temporary files are removed again.
+  4. **IIS Lock Handling (Opt-in)**: Activates `app_offline.htm` and waits for ASP.NET Core app pools to release DLL locks. The site is only offline while files are replaced, not while they are uploaded.
+  5. **Promotion**: Replaces the live files, pages (`.html`) last, and reads each one again. With a backup, the old file is deleted just before the new one is renamed, so it is missing for a moment; during this step the site is a mix of old and new files.
+  6. **Optional Cleanup**: Server files that are not in the build are kept. If you tick **Delete server files that are not in this build**, they are deleted after the new files are confirmed live and backups exist. Scripts, license and settings files are protected by a list you can change per project.
 - **Explicit 1-Click Rollback**: Restore the last verified remote snapshot immediately if a deployment fails or is interrupted.
 - **Startup Crash Recovery**: Detects interrupted deployments on launch and offers rollback, or closes the warning if nothing was changed.
 - **Secure Secret Storage**: Uses Windows Credential Manager (`wincred`) on Windows to store FTP passwords securely outside SQLite.
@@ -167,7 +168,9 @@ Browse, upload, download and delete files on a server in the **Server files** ta
 
 For a first .NET deployment, leave include patterns empty to publish the complete output directory, including dependencies, `.deps.json`, `.runtimeconfig.json`, native runtime assets, and generated `web.config`. Include/exclude rules are optional restrictions, not a required list of DLLs.
 
-Directory uploads validate all files first and save the queue once. **Tools → Options → Transfers at the same time** (1 to 5) sets how many files move at once; each uses its own connection. If the server allows fewer connections, QuickFTP uses fewer and says so in the application log. A higher number helps with many small files, especially on a distant server. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployments still check SHA-256 and send one file at a time.
+Directory uploads validate all files first and save the queue once. **Tools → Options → Transfers at the same time** (1 to 5) sets how many files move at once; each uses its own connection. If the server allows fewer connections, QuickFTP uses fewer and says so in the application log. It counts for deployments and rollbacks too. A higher number helps with many small files, especially on a distant server: there a small file costs waiting time for the answers of the server, not bandwidth. Manual upload verification uses FTP SIZE when supported, with listing fallback; deployments check SHA-256.
+
+A deployment with a backup does not send files that are already the same on the server. The backup reads every server file anyway, so this comparison is by content. The review cannot know it yet and lists these files as replaced; the log says how many were the same.
 
 ### 3. Running a Deployment
 1. Choose the project, check the connection next to it, then choose **Review deployment…** (`Ctrl+Shift+D`).

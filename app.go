@@ -180,7 +180,7 @@ func (a *App) startup(ctx context.Context) {
 		}
 	}
 	if settings.MaxConcurrent < 1 || settings.MaxConcurrent > 5 {
-		settings.MaxConcurrent = 2
+		settings.MaxConcurrent = 5
 	}
 	if settings.DownloadDir == "" {
 		if d, e := os.UserHomeDir(); e == nil {

@@ -31,6 +31,9 @@ type FTPConfig struct {
 	CredentialKey      string
 	ReuseConnection    bool
 	ForceListHidden    bool
+	// LendMain also lends the first connection to transfers. It is for clients
+	// that nobody browses with at the same time.
+	LendMain bool
 }
 
 type FTPClient struct {
@@ -40,7 +43,7 @@ type FTPClient struct {
 	idleTimer      *time.Timer
 	idleGeneration uint64
 	session        *ftpSession
-	knownDirs      map[string]struct{}
+	known          folders
 	lastUsed       time.Time
 	live           atomic.Bool // conn is open, readable without mu
 	lanes          lanes
@@ -52,6 +55,11 @@ type FTPClient struct {
 // connectionTrusted is the time after an answer in which the connection is not
 // checked again. A check costs a whole round trip for every operation.
 const connectionTrusted = 2 * time.Second
+
+// shutTimeout is the time a server gets to confirm a finished transfer. Azure App
+// Service first writes the file to network storage. Giving up too early costs a
+// new login and leaves the outcome of an upload open.
+const shutTimeout = 15 * time.Second
 
 func (c *FTPClient) setConn(conn *ftp.ServerConn) {
 	c.conn = conn
@@ -67,7 +75,7 @@ func (c *FTPClient) dial(ctx context.Context) (*ftp.ServerConn, error) {
 	control := true
 	var tlsConfig *tls.Config
 	opts := []ftp.DialOption{
-		ftp.DialWithShutTimeout(5 * time.Second),
+		ftp.DialWithShutTimeout(shutTimeout),
 		ftp.DialWithDialFunc(func(network, address string) (net.Conn, error) {
 			isControl := control
 			control = false
@@ -179,7 +187,6 @@ func (c *FTPClient) with(ctx context.Context, fn func(*ftp.ServerConn) error) er
 	}
 	if conn == nil {
 		var err error
-		c.knownDirs = nil
 		conn, err = c.dial(ctx)
 		if err != nil {
 			return err
@@ -233,9 +240,7 @@ func (c *FTPClient) Close() error {
 	}
 	conn := c.conn
 	c.setConn(nil)
-	err := conn.Quit()
-	c.knownDirs = nil
-	return err
+	return conn.Quit()
 }
 
 // CloseWhenIdle lets a batch of activities reuse one control connection even
@@ -264,7 +269,6 @@ func (c *FTPClient) closeWhenIdleLocked(delay time.Duration) {
 			_ = c.conn.Quit()
 			c.setConn(nil)
 		}
-		c.knownDirs = nil
 	})
 }
 
@@ -341,6 +345,8 @@ func (c *FTPClient) walk(conn *ftp.ServerConn, dir string, depth int, out *[]Rem
 			return fmt.Errorf("server returned unsafe directory entry")
 		}
 		remote := path.Join(dir, e.Name)
+		// An empty listing proves nothing: some servers send one for a missing folder.
+		c.folders().confirm(dir)
 		if e.Type == ftp.EntryTypeFolder {
 			if err := c.walk(conn, remote, depth+1, out); err != nil {
 				return err
@@ -404,16 +410,21 @@ func (c *FTPClient) Upload(ctx context.Context, name string, r io.Reader) error 
 				return err
 			}
 		}
-		return conn.Stor(name, contextReader{ctx: ctx, r: r})
+		err := conn.Stor(name, contextReader{ctx: ctx, r: r})
+		if err == nil {
+			c.folders().confirm(parent)
+		} else {
+			c.folders().forget(parent) // someone else may have removed it
+		}
+		return err
 	})
 }
 
-// ensureRemoteDirectory remembers paths already confirmed on this client. A
-// directory upload often writes many files into the same remote folders; avoid
-// repeating MKD/CWD round trips for each file.
+// ensureRemoteDirectory creates a folder and those above it if they are missing.
 func (c *FTPClient) ensureRemoteDirectory(conn *ftp.ServerConn, dir string) error {
-	if c.knownDirs == nil {
-		c.knownDirs = make(map[string]struct{})
+	known := c.folders()
+	if known.has(dir) {
+		return nil
 	}
 	current := ""
 	if strings.HasPrefix(dir, "/") {
@@ -424,7 +435,7 @@ func (c *FTPClient) ensureRemoteDirectory(conn *ftp.ServerConn, dir string) erro
 			continue
 		}
 		current = path.Join(current, part)
-		if _, ok := c.knownDirs[current]; ok {
+		if known.has(current) {
 			continue
 		}
 		if err := conn.MakeDir(current); err != nil {
@@ -439,7 +450,7 @@ func (c *FTPClient) ensureRemoteDirectory(conn *ftp.ServerConn, dir string) erro
 				return err
 			}
 		}
-		c.knownDirs[current] = struct{}{}
+		known.confirm(current)
 	}
 	return nil
 }
@@ -459,21 +470,12 @@ func (r contextReader) Read(p []byte) (int, error) {
 func (c *FTPClient) Rename(ctx context.Context, from, to string) error {
 	err := c.with(ctx, func(conn *ftp.ServerConn) error { return conn.Rename(from, to) })
 	if err == nil {
-		c.evictKnownDir(from)
+		c.folders().forget(from)
 	}
 	return err
 }
 
-func (c *FTPClient) evictKnownDir(target string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	prefix := strings.TrimRight(target, "/") + "/"
-	for dir := range c.knownDirs {
-		if dir == target || strings.HasPrefix(dir, prefix) {
-			delete(c.knownDirs, dir)
-		}
-	}
-}
+func isBelow(name, dir string) bool { return strings.HasPrefix(name, strings.TrimRight(dir, "/")+"/") }
 
 func (c *FTPClient) Delete(ctx context.Context, name string) error {
 	deleteOnce := func() error {
@@ -568,7 +570,7 @@ func (c *FTPClient) DeleteDirectory(ctx context.Context, name string) error {
 			}
 		})
 		if err == nil || errors.Is(err, ErrNotFound) {
-			c.evictKnownDir(name)
+			c.folders().forget(name)
 			return nil
 		}
 		if ctx.Err() != nil || (!isConnectionEOF(err) && !isTransientPassiveError(err)) || attempt == 2 {

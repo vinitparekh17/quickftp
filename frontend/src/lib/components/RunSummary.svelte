@@ -2,6 +2,7 @@
   import { closeRun, copyText, openBackup, review, rollBack } from '../actions';
   import {
     DEPLOYMENT_STAGES,
+    deploymentProgress,
     formatBytes,
     formatDateTime,
     formatDuration,
@@ -52,6 +53,11 @@
       ),
     })).filter((stage) => stage.state !== 'skipped')
   );
+  const backupMade = $derived(
+    stages.some(
+      (stage) => stage.key === 'verify_backup' && stage.state === 'completed'
+    )
+  );
   const problem = $derived(
     status.key === 'rollback_failed' || status.key === 'interrupted'
       ? status.desc
@@ -72,25 +78,9 @@
   };
 
   /** Build tools can print anything, so their output is not read as progress. */
-  const progress = $derived.by(() => {
-    if (!running || $deployPhase === 'build') return null;
-    for (let i = $deployLogs.length - 1; i >= 0; i--) {
-      const match =
-        /(Uploading|Upload verified|Backup verified) (.+) \((\d+)\/(\d+), (?:(\d+)\/)?(\d+) bytes\)$/.exec(
-          $deployLogs[i].line
-        );
-      if (match)
-        return {
-          text: `${match[1] === 'Backup verified' ? 'Copied' : match[1] === 'Uploading' ? 'Uploading' : 'Checked'} ${match[2]}`,
-          done: Number(match[3]) - (match[1] === 'Uploading' ? 1 : 0),
-          total: Number(match[4]),
-          bytes: match[5]
-            ? `, ${formatBytes(Number(match[5]))} of ${formatBytes(Number(match[6]))}`
-            : '',
-        };
-    }
-    return null;
-  });
+  const progress = $derived.by(() =>
+    running && $deployPhase !== 'build' ? deploymentProgress($deployLogs) : null
+  );
 
   let now = $state(Date.now());
   $effect(() => {
@@ -235,7 +225,11 @@
               change them.</span
             >{/if}
         {:else}
-          {running ? 'Not made yet' : 'None'}
+          {!running || run.backupMode === 'none'
+            ? 'None'
+            : backupMade
+              ? 'Made and checked'
+              : 'Not made yet'}
         {/if}
       </dd>
     </dl>

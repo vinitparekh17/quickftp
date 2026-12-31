@@ -34,24 +34,25 @@ export const DEPLOYMENT_STAGES: PipelineStage[] = [
     key: 'backup',
     label: 'Back up server files',
     description:
-      'Download existing remote files to local deployment backup directory',
+      'Copy server files to this PC, compare their sizes and record SHA-256 checksums',
   },
   {
     key: 'verify_backup',
     label: 'Check backup',
     description:
-      'Compare file sizes with the server listing and record SHA-256 checksums',
+      'Read the server again and stop if a file changed while it was copied',
+  },
+  {
+    key: 'upload',
+    label: 'Upload',
+    description:
+      'Upload changed files under temporary names, read them back and compare their SHA-256. The site does not change yet',
   },
   {
     key: 'iis_offline',
     label: 'Take site offline',
     description:
       'Quiesce ASP.NET Core host using app_offline.htm to unlock locked DLLs',
-  },
-  {
-    key: 'upload',
-    label: 'Upload',
-    description: 'Upload files to temporary staging names (.quickftp-<id>.tmp)',
   },
   {
     key: 'verify_upload',
@@ -183,7 +184,7 @@ export function resolveDeploymentStatus(
       badgeClass: 'badge-success',
       icon: 'success',
       spin: false,
-      desc: 'Every uploaded file was read back from the server and matched',
+      desc: 'Every file of the build was read from the server and matched',
     };
   }
 
@@ -398,4 +399,60 @@ export function closeRunQuestion(d: DeploymentDTO): Question {
     action: 'Close without rollback',
     danger: true,
   };
+}
+
+export interface DeploymentProgress {
+  text: string;
+  done: number;
+  total: number;
+  bytes: string;
+}
+
+const FINISHED: Record<string, string> = {
+  'Backup verified': 'Copied',
+  'Upload checked': 'Uploaded',
+  'Upload verified': 'Replaced',
+};
+
+/**
+ * Reads the progress from the log, whose lines start with the time and two
+ * spaces. Several files move at once, so a file that is still on its way is named
+ * rather than the one that finished last.
+ */
+export function deploymentProgress(
+  logs: { line: string }[]
+): DeploymentProgress | null {
+  const finished = new Set<string>();
+  let sending = '';
+  let counted: DeploymentProgress | null = null;
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const line = logs[i].line;
+    const begin = /  (?:Uploading|Replacing) (\d+) file\(s\)/.exec(line);
+    if (begin) {
+      counted ??= { text: '', done: 0, total: Number(begin[1]), bytes: '' };
+      break;
+    }
+    const started = /  Uploading (.+) \(\d+ bytes\)$/.exec(line)?.[1];
+    if (started && !sending && !finished.has(started)) sending = started;
+    const match =
+      /  (Upload checked|Upload verified|Backup verified) (.+) \((\d+)\/(\d+), (?:(\d+)\/)?(\d+) bytes\)$/.exec(
+        line
+      );
+    if (match) {
+      finished.add(match[2]);
+      counted ??= {
+        text: `${FINISHED[match[1]]} ${match[2]}`,
+        done: Number(match[3]),
+        total: Number(match[4]),
+        bytes: match[5]
+          ? `, ${formatBytes(Number(match[5]))} of ${formatBytes(Number(match[6]))}`
+          : '',
+      };
+    }
+    // Only uploads say when they start.
+    if (counted && (sending || (match && match[1] !== 'Upload checked'))) break;
+  }
+  return counted && sending
+    ? { ...counted, text: `Uploading ${sending}` }
+    : counted;
 }

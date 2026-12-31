@@ -130,6 +130,13 @@ func (c *ftpTLSDataConn) Close() error {
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	notifyErr := c.CloseWrite()
 	if notifyErr == nil {
+		// Some servers do not answer the end of the TLS stream and wait for the end
+		// of the TCP stream. Without it, every upload would wait for the deadline.
+		if socket, ok := c.NetConn().(*ftpSocket); ok {
+			if tcp, ok := socket.Conn.(*net.TCPConn); ok {
+				_ = tcp.CloseWrite()
+			}
+		}
 		_, _ = io.Copy(io.Discard, c.Conn)
 	}
 	closeErr := c.Conn.Close()
